@@ -111,7 +111,7 @@ export const VoiceLedgerModal = ({ customers, products, transactions, shopId, on
       setPendingCustomerIds(customers.filter(customer => parsed.customerMatches.includes(customer.name)).map(customer => customer.id))
       setSelectedCustomer(null)
       setPreview(false)
-      setError(`عندك ${parsed.customerMatches.length} زبائن باسم ${firstName}. قل الاسم الكامل أو رقم الهاتف: ${parsed.customerMatches.join('؟ ')}`)
+      setError(`أي ${firstName} تقصد؟ اختر الاسم الكامل ورقم الهاتف من القائمة.`)
       return
     }
     const customer = customers.find(item => item.name === parsed.customerName)
@@ -188,6 +188,7 @@ export const VoiceLedgerModal = ({ customers, products, transactions, shopId, on
       <Field label="أمر دفتري الذكي"><textarea rows={3} value={utterance} onChange={event => setUtterance(event.target.value)} placeholder="سجّل على أحمد كيس سكر" /></Field>
       {answer && <div className="smart-answer" role="status">{answer}</div>}
       {error && <div className="inline-alert"><TriangleAlert size={18} /><span>{error}</span>{result?.customerMatches.length === 0 && <button className="button button-outline" onClick={manual}>إدخال يدوي</button>}</div>}
+      {pendingCustomerIds.length > 1 && <div className="voice-customer-options" aria-label="اختر الزبون">{customers.filter(customer => pendingCustomerIds.includes(customer.id)).map(customer => <button key={customer.id} onClick={() => { const command = `${pendingCommand} ${customer.name}`; setPendingCommand(''); setPendingCustomerIds([]); parse(command) }}><strong>{customer.name}</strong><small dir="ltr">{customer.phone || 'لا يوجد رقم هاتف'}</small></button>)}</div>}
       <div className="modal-actions"><button className="button button-quiet" onClick={onClose}>إلغاء</button><button className="button button-primary" onClick={() => parse(utterance)} disabled={!utterance.trim()}><Mic2 size={17} /> فهم الأمر</button></div>
     </div> : <div className="voice-content">
       <div className="preview-heading"><span className="preview-check"><Check size={19} /></span><div><h3>راجع قبل التسجيل</h3><p>ما تسجل أي مبلغ إلا بعد تأكيدك</p></div></div>

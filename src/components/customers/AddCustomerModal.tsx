@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { CycleFrequency } from '../../types/ledger.types'
 import { Field, Modal } from '../shared'
 import { arabicErrorMessage } from '../../services/storage/errorMessages'
+import { hasTripleName } from '../../services/customers/customerName'
 
 export const AddCustomerModal = ({ onSave, onClose }: {
   onSave: (input: { name: string; phone: string; creditLimit: number; cycle: CycleFrequency }) => Promise<void>
@@ -15,7 +16,11 @@ export const AddCustomerModal = ({ onSave, onClose }: {
   const [error, setError] = useState('')
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!name.trim() || busy) return
+    if (busy) return
+    if (!hasTripleName(name)) {
+      setError('Please enter Triple Name, example: Ahmed Mohammed Ali')
+      return
+    }
     setBusy(true)
     setError('')
     try {
@@ -31,7 +36,7 @@ export const AddCustomerModal = ({ onSave, onClose }: {
   }
   return <Modal title="إضافة زبون جديد" onClose={onClose}>
     <form className="form-stack" onSubmit={event => void submit(event)}>
-      <Field label="اسم الزبون"><input required autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="الاسم الكامل" /></Field>
+      <Field label="الاسم الثلاثي"><input required autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثال: Ahmed Mohammed Ali" /></Field>
       <Field label="رقم الهاتف"><input type="tel" dir="ltr" value={phone} onChange={event => setPhone(event.target.value)} placeholder="9677..." /></Field>
       <Field label="سقف الدين بالريال"><input type="number" min="0" inputMode="numeric" value={limit} onChange={event => setLimit(event.target.value)} placeholder="مثال: 50000" /></Field>
       <Field label="دورة الحساب"><select value={cycle} onChange={event => setCycle(event.target.value as CycleFrequency)}><option value="weekly">أسبوعي</option><option value="monthly">شهري</option></select></Field>

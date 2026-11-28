@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Minus, Plus, Trash2 } from 'lucide-react'
 import type { Customer, Product, Transaction, TransactionItem, TransactionType } from '../../types/ledger.types'
 import { Field, Modal, money } from '../shared'
+import { hasTripleName } from '../../services/customers/customerName'
 
 const localDate = (value = new Date()) => {
   const year = value.getFullYear()
@@ -77,6 +78,10 @@ export const TransactionModal = ({ customers, products, initialCustomerId, initi
     if (!date) { setError('اختر تاريخ الفاتورة.'); return }
     if (type === 'payment' && !matchedCustomer) { setError('اختر زبوناً مسجلاً لتسجيل السداد.'); return }
     if (type === 'debt' && !matchedCustomer && !customerName.trim()) { setError('اختر زبوناً أو اكتب اسم زبون جديد.'); return }
+    if (type === 'debt' && !matchedCustomer && !hasTripleName(customerName)) {
+      setError('Please enter Triple Name, example: Ahmed Mohammed Ali')
+      return
+    }
     if (type === 'debt' && !items.length && !initialTransaction) { setError('أضف صنفاً واحداً على الأقل لتسجيل فاتورة مفصلة.'); return }
     if (!Number.isFinite(finalAmount) || finalAmount <= 0) { setError('يجب أن يكون إجمالي الحركة أكبر من صفر.'); return }
 

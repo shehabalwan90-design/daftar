@@ -4,6 +4,7 @@ import { localStorageRepo } from '../services/storage/localStorageRepo'
 import { isCloudConfigured, supabase } from '../services/storage/supabaseClient'
 import { pullOwnerData, syncShopData } from '../services/storage/syncService'
 import { arabicErrorMessage } from '../services/storage/errorMessages'
+import { hasTripleName } from '../services/customers/customerName'
 import type { ArchiveCycle, Customer, Product, ProductDraft, Shop, ShopData, Transaction } from '../types/ledger.types'
 
 const activeShopKey = 'daftar-v2-active-shop'
@@ -216,7 +217,7 @@ export const useDaftarStore = () => {
   }, [])
 
   const addCustomer = useCallback(async (input: Omit<Customer, 'id' | 'shopId' | 'createdAt' | 'updatedAt' | 'openingBalance'>) => {
-    console.log("زر حفظ الزبون تم الضغط عليه")
+    if (!hasTripleName(input.name)) throw new Error('Please enter Triple Name, example: Ahmed Mohammed Ali')
     const now = new Date().toISOString()
     const customer: Customer = { ...input, id: crypto.randomUUID(), shopId: data.shop.id, openingBalance: 0, createdAt: now, updatedAt: now }
     const nextData = { ...data, customers: [customer, ...data.customers] }
@@ -241,8 +242,10 @@ export const useDaftarStore = () => {
     transactionId?: string
   }) => {
     const now = new Date().toISOString()
-    if (!input.transactionId && !input.customerId && (input.type !== 'debt' || !input.customerName?.trim())) {
-      throw new Error('اختر زبوناً أو أدخل اسماً جديداً لتسجيل الدين')
+    if (!input.transactionId && !input.customerId && (input.type !== 'debt' || !hasTripleName(input.customerName ?? ''))) {
+      throw new Error(input.type === 'debt'
+        ? 'Please enter Triple Name, example: Ahmed Mohammed Ali'
+        : 'اختر زبوناً لتسجيل السداد')
     }
     updateData(current => {
       if (input.transactionId) {

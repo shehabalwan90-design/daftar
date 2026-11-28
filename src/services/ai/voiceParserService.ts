@@ -46,7 +46,11 @@ export const parseArabicVoice = (
 ): VoiceParseResult => {
   const words = normalize(input)
   const normalizedText = words.join(' ')
-  const balanceRequest = /(^| )(كم|كام) .*باقي|رصيد|balance/.test(normalizedText) || normalizedText.includes('كم باقي')
+  const balanceRequest = /(^| )(كم|كام) .*باقي|رصيد|balance/.test(normalizedText)
+    || /(^| )(كم|كام) (علي|عليه|له)( |$)/.test(normalizedText)
+    || normalizedText.includes('كم باقي')
+    || normalizedText.includes('اجمع لي حساب')
+    || normalizedText.includes('اجمع حساب')
   const deductRequest = /(^| )(اخصم|خصم|سدد|دفع|استلمت|حول|من)( |$)/.test(normalizedText)
   const action: VoiceParseResult['action'] = balanceRequest ? 'balance' : deductRequest ? 'deduct' : /(^| )(سجل|دين|اخذ|اشتري)( |$)/.test(normalizedText) ? 'record' : 'unknown'
   const type = action === 'deduct' ? 'payment' : 'debt'

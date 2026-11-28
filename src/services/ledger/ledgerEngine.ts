@@ -35,14 +35,22 @@ export const transactionAmount = (items: TransactionItem[], fallbackAmount?: num
 export const invoiceBalances = (transactions: Transaction[]) => {
   const invoices = transactions.filter(transaction => transaction.type === 'debt')
   const remaining = new Map(invoices.map(invoice => [invoice.id, invoice.amount]))
+  const paymentHistory = new Map<string, Array<{ transaction: Transaction; amount: number }>>()
   const payments = transactions
     .filter(transaction => transaction.type === 'payment')
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
 
+  const applyPayment = (invoice: Transaction, payment: Transaction, amount: number) => {
+    if (amount <= 0) return
+    remaining.set(invoice.id, (remaining.get(invoice.id) ?? 0) - amount)
+    paymentHistory.set(invoice.id, [...(paymentHistory.get(invoice.id) ?? []), { transaction: payment, amount }])
+  }
+
   for (const payment of payments) {
     if (payment.invoiceId) {
       const due = remaining.get(payment.invoiceId)
-      if (due !== undefined) remaining.set(payment.invoiceId, Math.max(0, due - payment.amount))
+      const invoice = invoices.find(item => item.id === payment.invoiceId)
+      if (due !== undefined && invoice) applyPayment(invoice, payment, Math.min(due, payment.amount))
       continue
     }
 
@@ -53,7 +61,7 @@ export const invoiceBalances = (transactions: Transaction[]) => {
       if (unallocated <= 0) break
       const due = remaining.get(invoice.id) ?? 0
       const paid = Math.min(due, unallocated)
-      remaining.set(invoice.id, due - paid)
+      applyPayment(invoice, payment, paid)
       unallocated -= paid
     }
   }
@@ -61,7 +69,7 @@ export const invoiceBalances = (transactions: Transaction[]) => {
   return invoices
     .map(invoice => {
       const due = remaining.get(invoice.id) ?? invoice.amount
-      return { invoice, paid: invoice.amount - due, remaining: due }
+      return { invoice, paid: invoice.amount - due, remaining: due, payments: paymentHistory.get(invoice.id) ?? [] }
     })
     .sort((left, right) => right.invoice.createdAt.localeCompare(left.invoice.createdAt))
 }

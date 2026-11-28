@@ -42,19 +42,19 @@ export const DashboardView = ({ customers, totals, onCustomers, onSelectCustomer
     .filter(([latin]) => query && latin.startsWith(query))
     .map(([latin, arabic]) => arabic.slice(0, Math.max(1, Math.ceil(query.length * arabic.length / latin.length))))
   const matches = useMemo(() => customers.filter(customer => {
-    const firstName = normalizeName(customer.name.trim().split(/\s+/)[0] ?? '')
-    return query && (firstName.includes(query) || arabicQueries.some(arabicQuery => firstName.startsWith(arabicQuery)))
+    const name = normalizeName(customer.name)
+    return query && (name.includes(query) || arabicQueries.some(arabicQuery => name.includes(arabicQuery)))
   }), [customers, query, arabicQueries])
   const alerts = customers.filter(customer => customer.creditLimit > 0 && customer.remaining / customer.creditLimit >= 0.7)
   const debtors = [...customers].filter(customer => customer.remaining > 0).sort((a, b) => b.remaining - a.remaining).slice(0, 5)
   return <>
     <div className="dashboard-search">
-      <label className="search-field" htmlFor="dashboard-customer-search"><Search size={19} /><input id="dashboard-customer-search" aria-label="ابحث عن زبون بالاسم الأول" value={search} onChange={event => setSearch(event.target.value)} placeholder="ابحث عن زبون بالاسم الأول..." autoComplete="off" /></label>
+      <label className="search-field" htmlFor="dashboard-customer-search"><Search size={19} /><input id="dashboard-customer-search" aria-label="ابحث عن زبون بالاسم الكامل" value={search} onChange={event => setSearch(event.target.value)} placeholder="ابحث باسم الزبون الكامل..." autoComplete="off" /></label>
       {query && <div className="dashboard-search-results" role="listbox" aria-label="نتائج البحث عن الزبائن">
         {matches.map(customer => <button key={customer.id} className="dashboard-search-result" onClick={() => onSelectCustomer(customer.id)} role="option" aria-selected="false">
-          <span className="customer-avatar">{customer.name.slice(0, 1)}</span><span><strong>{customer.name}</strong><small>المتبقي: {money(customer.remaining)}</small></span><ArrowLeft size={17} />
+          <span className="customer-avatar">{customer.name.slice(0, 1)}</span><span><strong>{customer.name}</strong><small dir="ltr">{customer.phone || 'لا يوجد رقم هاتف'}</small><small>المتبقي: {money(customer.remaining)}</small></span><ArrowLeft size={17} />
         </button>)}
-        {!matches.length && <div className="dashboard-search-empty"><span>لا توجد نتائج مطابقة للاسم الأول.</span><button className="text-button" onClick={onAddCustomer}>إضافة زبون جديد</button></div>}
+        {!matches.length && <div className="dashboard-search-empty"><span>لا توجد نتائج مطابقة للاسم الكامل.</span><button className="text-button" onClick={onAddCustomer}>إضافة زبون جديد</button></div>}
       </div>}
     </div>
     <HeaderStats totals={totals} />
@@ -65,7 +65,7 @@ export const DashboardView = ({ customers, totals, onCustomers, onSelectCustomer
     {debtors.length ? <section className="debtor-list">{debtors.map(customer => {
       const ratio = customer.creditLimit ? customer.remaining / customer.creditLimit : 0
       const level = ratio >= 0.9 ? 'critical' : ratio >= 0.7 ? 'warning' : 'healthy'
-      return <article className="debtor-row" key={customer.id}><span className="customer-avatar">{customer.name.slice(0, 1)}</span><div className="debtor-info"><strong>{customer.name}</strong><small>{customer.cycle === 'weekly' ? 'حساب أسبوعي' : 'حساب شهري'}</small></div><div className="limit-progress"><div className="progress-track"><span className={level} style={{ width: `${Math.min(ratio * 100, 100)}%` }} /></div><small>{Math.round(ratio * 100)}٪ من السقف</small></div><strong className="debtor-balance">{money(customer.remaining)}</strong><span className={`status-dot ${level}`} /></article>
+      return <article className="debtor-row" key={customer.id}><span className="customer-avatar">{customer.name.slice(0, 1)}</span><div className="debtor-info"><strong>{customer.name}</strong><small dir={customer.phone ? 'ltr' : undefined}>{customer.phone || (customer.cycle === 'weekly' ? 'حساب أسبوعي' : 'حساب شهري')}</small></div><div className="limit-progress"><div className="progress-track"><span className={level} style={{ width: `${Math.min(ratio * 100, 100)}%` }} /></div><small>{Math.round(ratio * 100)}٪ من السقف</small></div><strong className="debtor-balance">{money(customer.remaining)}</strong><span className={`status-dot ${level}`} /></article>
     })}</section> : <div className="empty-state"><span>✨</span><strong>أحسنت! لا توجد مبالغ متأخرة</strong><p>ستظهر الحسابات هنا عند تسجيل دين جديد.</p></div>}
     <div className="dashboard-bottom"><div className="mini-info-card"><span className="mini-icon teal"><UsersRound size={20} /></span><div><strong>{customers.length.toLocaleString('ar-YE')} زبائن</strong><small>مسجلون في دفترك</small></div><button className="icon-button" onClick={onCustomers} aria-label="قائمة الزبائن"><ArrowLeft size={18} /></button></div><div className="mini-info-card"><span className="mini-icon gold"><TrendingUp size={20} /></span><div><strong>{customers.filter(customer => customer.remaining === 0).length.toLocaleString('ar-YE')} حسابات مسددة</strong><small>زبائن بلا رصيد متبقٍ</small></div></div></div>
     </div>
