@@ -2,7 +2,6 @@ import type { ReactNode } from 'react'
 import { Bell, Boxes, ChartNoAxesCombined, CircleUserRound, Cloud, CloudOff, Menu, Plus, Settings, Store, Users, WifiOff } from 'lucide-react'
 import type { AppTab, Shop } from '../../types/ledger.types'
 import { shopTypeLabel } from '../../constants/shopTypes'
-import { HeaderStats } from './HeaderStats'
 
 const navigation: Array<{ id: AppTab; label: string; icon: typeof Store }> = [
   { id: 'home', label: 'الرئيسية', icon: ChartNoAxesCombined },
@@ -13,14 +12,13 @@ const navigation: Array<{ id: AppTab; label: string; icon: typeof Store }> = [
   { id: 'settings', label: 'الإعدادات', icon: Settings },
 ]
 
-export const AppShell = ({ tab, setTab, shop, shops, onSelectShop, syncState, totals, onNewTransaction, children }: {
+export const AppShell = ({ tab, setTab, shop, shops, onSelectShop, syncState, onNewTransaction, children }: {
   tab: AppTab
   setTab: (tab: AppTab) => void
   shop: Shop
   shops: Shop[]
   onSelectShop: (id: string) => void
   syncState: 'local' | 'synced' | 'offline' | 'error'
-  totals: { debt: number; paid: number; remaining: number }
   onNewTransaction: () => void
   children: ReactNode
 }) => (
@@ -38,7 +36,7 @@ export const AppShell = ({ tab, setTab, shop, shops, onSelectShop, syncState, to
     </aside>
     <main className="main-area">
       <header className="topbar"><div><p className="eyebrow">{shop.name} <span>•</span> {shopTypeLabel(shop.type, shop.customType)}</p><h1>{navigation.find(item => item.id === tab)?.label}</h1></div><div className="topbar-actions"><span className={`online-pill ${syncState}`}><span />{syncState === 'offline' ? 'دون إنترنت' : syncState === 'synced' ? 'متزامن' : 'محفوظ محلياً'}</span><button className="button button-primary quick-action" onClick={onNewTransaction}><Plus size={18} /> تسجيل حركة</button></div></header>
-      <div className="page-content">{tab === 'home' && <HeaderStats totals={totals} />}{children}</div>
+      <div className="page-content">{children}</div>
       <nav className="mobile-nav" aria-label="القائمة الرئيسية">{navigation.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setTab(id)} className={tab === id ? 'active' : ''}><Icon size={20} /><span>{label === 'المنتجات والأسعار' ? 'المنتجات' : label}</span></button>)}</nav>
       <footer className="mobile-add"><button onClick={onNewTransaction}><Plus size={21} /><span>تسجيل حركة</span></button></footer>
     </main>

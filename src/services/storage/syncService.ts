@@ -19,7 +19,7 @@ const toCloudRow = (table: typeof cloudTables[number], record: Shop | Customer |
   }
   if (table === 'transactions') {
     const transaction = record as Transaction
-    return { id: transaction.id, shop_id: transaction.shopId, customer_id: transaction.customerId, type: transaction.type, items: transaction.items, amount: transaction.amount, note: transaction.note, created_at: transaction.createdAt, updated_at: transaction.updatedAt }
+    return { id: transaction.id, shop_id: transaction.shopId, customer_id: transaction.customerId, invoice_id: transaction.invoiceId, type: transaction.type, items: transaction.items, amount: transaction.amount, note: transaction.note, created_at: transaction.createdAt, updated_at: transaction.updatedAt }
   }
   const archive = record as ArchiveCycle
   return { id: archive.id, shop_id: archive.shopId, customer_id: archive.customerId, from_at: archive.from, to_at: archive.to, debt: archive.debt, paid: archive.paid, remaining: archive.remaining, closed_at: archive.closedAt, updated_at: archive.closedAt }
@@ -29,7 +29,7 @@ const fromCloudRow = (table: typeof cloudTables[number], row: Record<string, unk
   if (table === 'shops') return { id: row.id as string, ownerId: row.owner_id as string, name: row.name as string, ownerName: row.owner_name as string, phone: row.phone as string, type: row.type as Shop['type'], customType: row.custom_type as string | undefined, createdAt: row.created_at as string, updatedAt: row.updated_at as string }
   if (table === 'customers') return { id: row.id as string, shopId: row.shop_id as string, name: row.name as string, phone: row.phone as string, creditLimit: row.credit_limit as number, cycle: row.cycle as Customer['cycle'], openingBalance: row.opening_balance as number, cycleStartedAt: row.cycle_started_at as string | undefined, createdAt: row.created_at as string, updatedAt: row.updated_at as string }
   if (table === 'products') return { id: row.id as string, shopId: row.shop_id as string, name: row.name as string, category: row.category as string, price: row.price as number, unit: row.unit as string, stock: row.stock as number | undefined, barcode: row.barcode as string | undefined, active: row.active as boolean, updatedAt: row.updated_at as string }
-  if (table === 'transactions') return { id: row.id as string, shopId: row.shop_id as string, customerId: row.customer_id as string, type: row.type as Transaction['type'], items: row.items as Transaction['items'], amount: row.amount as number, note: row.note as string | undefined, createdAt: row.created_at as string, updatedAt: row.updated_at as string }
+  if (table === 'transactions') return { id: row.id as string, shopId: row.shop_id as string, customerId: row.customer_id as string, invoiceId: typeof row.invoice_id === 'string' ? row.invoice_id : undefined, type: row.type as Transaction['type'], items: row.items as Transaction['items'], amount: row.amount as number, note: row.note as string | undefined, createdAt: row.created_at as string, updatedAt: row.updated_at as string }
   return { id: row.id as string, shopId: row.shop_id as string, customerId: row.customer_id as string, from: row.from_at as string, to: row.to_at as string, debt: row.debt as number, paid: row.paid as number, remaining: row.remaining as number, closedAt: row.closed_at as string }
 }
 

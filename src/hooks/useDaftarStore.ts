@@ -229,11 +229,67 @@ export const useDaftarStore = () => {
     updateData(current => ({ ...current, products: [product, ...current.products.filter(item => item.id !== product.id)] }))
   }, [data.shop.id, updateData])
 
-  const addTransaction = useCallback((input: Omit<Transaction, 'id' | 'shopId' | 'createdAt' | 'updatedAt'>) => {
+  const addTransaction = useCallback((input: {
+    customerId?: string
+    customerName?: string
+    type: Transaction['type']
+    invoiceId?: string
+    items: Transaction['items']
+    amount: number
+    note?: string
+    createdAt?: string
+    transactionId?: string
+  }) => {
     const now = new Date().toISOString()
-    const transaction: Transaction = { ...input, id: crypto.randomUUID(), shopId: data.shop.id, createdAt: now, updatedAt: now }
-    updateData(current => ({ ...current, transactions: [transaction, ...current.transactions] }))
-  }, [data.shop.id, updateData])
+    if (!input.transactionId && !input.customerId && (input.type !== 'debt' || !input.customerName?.trim())) {
+      throw new Error('اختر زبوناً أو أدخل اسماً جديداً لتسجيل الدين')
+    }
+    updateData(current => {
+      if (input.transactionId) {
+        const existing = current.transactions.find(transaction => transaction.id === input.transactionId)
+        if (!existing || existing.type !== 'debt') return current
+        const updated: Transaction = { ...existing, items: input.items, amount: input.amount, note: input.note, createdAt: input.createdAt ?? existing.createdAt, updatedAt: now }
+        return { ...current, transactions: current.transactions.map(transaction => transaction.id === updated.id ? updated : transaction) }
+      }
+
+      let customerId = input.customerId
+      let customers = current.customers
+      if (!customerId && input.customerName) {
+        const name = input.customerName.trim()
+        const existing = current.customers.find(customer => customer.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase())
+        if (existing) customerId = existing.id
+        else {
+          const customer: Customer = {
+            id: crypto.randomUUID(),
+            shopId: current.shop.id,
+            name,
+            phone: '',
+            creditLimit: 0,
+            cycle: 'monthly',
+            openingBalance: 0,
+            createdAt: now,
+            updatedAt: now,
+          }
+          customerId = customer.id
+          customers = [customer, ...current.customers]
+        }
+      }
+      if (!customerId) return current
+      const transaction: Transaction = {
+        id: crypto.randomUUID(),
+        shopId: current.shop.id,
+        customerId,
+        type: input.type,
+        invoiceId: input.invoiceId,
+        items: input.items,
+        amount: input.amount,
+        note: input.note,
+        createdAt: input.createdAt ?? now,
+        updatedAt: now,
+      }
+      return { ...current, customers, transactions: [transaction, ...current.transactions] }
+    })
+  }, [updateData])
 
   const closeCustomerCycle = useCallback((customerId: string, balance: { debt: number; paid: number; remaining: number }) => {
     const now = new Date().toISOString()

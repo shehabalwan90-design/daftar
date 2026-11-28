@@ -62,6 +62,10 @@ export const VoiceLedgerModal = ({ customers, products, transactions, shopId, on
       setError(`أدخل سعر «${missing[0]}» أولاً.`)
       return
     }
+    if (result.type === 'debt' && !items.length) {
+      setError('أضف تفاصيل الأصناف لتسجيل الفاتورة، أو أكملها يدوياً.')
+      return
+    }
     if (amount <= 0) {
       setError('أدخل مبلغ الحركة أولاً.')
       return
@@ -196,6 +200,7 @@ export const VoiceLedgerModal = ({ customers, products, transactions, shopId, on
       <p className="confirmation-prompt">{result?.action === 'deduct' ? 'بخصم من' : 'بسجل على'} {selectedCustomer?.name} مبلغ {money(amount)}{items.length ? ` مقابل ${items.map(item => `${item.qty} × ${item.productName}`).join('، ')}` : ''}. قل أو اكتب «أيوه» للتسجيل.</p>
       <div className="confirmation-reply"><Field label="ردّك"><input value={reply} onChange={event => setReply(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') handleReply(reply) }} placeholder="اكتب أيوه أو لا" /></Field><button className={`icon-button ${listening ? 'listening' : ''}`} onClick={() => void listen()} disabled={listening} aria-label="رد صوتياً"><Mic size={19} /></button></div>
       {error && <div className="inline-alert" role="alert"><TriangleAlert size={18} /><span>{error}</span></div>}
+      {result?.type === 'debt' && !items.length && <button className="button button-outline" onClick={manual}>إكمال الفاتورة يدوياً</button>}
       <div className="modal-actions"><button className="button button-quiet" onClick={() => { setPreview(false); setError('') }}><X size={16} /> تعديل</button><button className="button button-quiet" onClick={() => handleReply('لا')}>إلغاء</button><button className="button button-primary" onClick={() => handleReply(reply)} disabled={!!missing.length || amount <= 0 || !reply.trim()}>تأكيد وتسجيل</button></div>
     </div>}
   </Modal>

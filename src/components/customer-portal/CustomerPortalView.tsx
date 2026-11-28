@@ -27,6 +27,7 @@ const normalizePortalPayload = (payload: { customer: Record<string, unknown>; tr
     shopId: row.shop_id as string,
     customerId: row.customer_id as string,
     type: row.type as Transaction['type'],
+    invoiceId: typeof row.invoice_id === 'string' ? row.invoice_id : undefined,
     items: row.items as Transaction['items'],
     amount: Number(row.amount),
     note: row.note as string | undefined,

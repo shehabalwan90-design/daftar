@@ -56,6 +56,7 @@ export interface Transaction {
   shopId: string
   customerId: string
   type: TransactionType
+  invoiceId?: string
   items: TransactionItem[]
   amount: number
   note?: string

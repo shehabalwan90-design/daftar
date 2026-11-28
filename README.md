@@ -19,10 +19,12 @@ The existing voice-entry screen also accepts typed Yemeni Arabic commands and co
 
 1. Create a Supabase project and enable phone/password authentication and SMS OTP.
 2. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
-3. Apply `supabase/migrations/202611260001_daftar_core.sql` to the project database.
+3. Apply `supabase/migrations/202611260001_daftar_core.sql`, followed by `supabase/migrations/202611280001_invoice_payments.sql`, to the project database.
 4. Restart Vite. Owners can create or sign into a shop account from **الإعدادات**; customer portal sign-in uses a verified phone OTP.
 
-The migration creates tenant-scoped tables and row-level security policies. Offline edits remain in IndexedDB and a local sync queue until an authenticated owner is online. Conflicts are resolved by `updated_at`; older writes cannot replace newer cloud rows. Failed uploads remain queued.
+The initial migration creates tenant-scoped tables and row-level security policies; the invoice migration adds invoice-level payment links. Offline edits remain in IndexedDB and a local sync queue until an authenticated owner is online. Conflicts are resolved by `updated_at`; older writes cannot replace newer cloud rows. Failed uploads remain queued.
+
+Debts are saved as dated invoices with item names, quantities, unit prices, and totals. Invoice-linked payments are recorded separately so each invoice's remaining amount stays visible in the account history.
 
 ## Build
 

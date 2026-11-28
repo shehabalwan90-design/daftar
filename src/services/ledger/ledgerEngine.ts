@@ -31,3 +31,37 @@ export const checkCreditLimit = (customer: Customer, transactions: Transaction[]
 
 export const transactionAmount = (items: TransactionItem[], fallbackAmount?: number) =>
   items.length ? items.reduce((sum, item) => sum + item.total, 0) : fallbackAmount ?? 0
+
+export const invoiceBalances = (transactions: Transaction[]) => {
+  const invoices = transactions.filter(transaction => transaction.type === 'debt')
+  const remaining = new Map(invoices.map(invoice => [invoice.id, invoice.amount]))
+  const payments = transactions
+    .filter(transaction => transaction.type === 'payment')
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+
+  for (const payment of payments) {
+    if (payment.invoiceId) {
+      const due = remaining.get(payment.invoiceId)
+      if (due !== undefined) remaining.set(payment.invoiceId, Math.max(0, due - payment.amount))
+      continue
+    }
+
+    let unallocated = payment.amount
+    const oldestInvoices = invoices
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+    for (const invoice of oldestInvoices) {
+      if (unallocated <= 0) break
+      const due = remaining.get(invoice.id) ?? 0
+      const paid = Math.min(due, unallocated)
+      remaining.set(invoice.id, due - paid)
+      unallocated -= paid
+    }
+  }
+
+  return invoices
+    .map(invoice => {
+      const due = remaining.get(invoice.id) ?? invoice.amount
+      return { invoice, paid: invoice.amount - due, remaining: due }
+    })
+    .sort((left, right) => right.invoice.createdAt.localeCompare(left.invoice.createdAt))
+}

@@ -10,7 +10,8 @@ export const CustomersListView = ({ customers, onSelect, onAdd, onVoice }: {
   onVoice: () => void
 }) => {
   const [search, setSearch] = useState('')
-  const filtered = useMemo(() => customers.filter(customer => `${customer.name} ${customer.phone}`.includes(search.trim())), [customers, search])
+  const query = search.trim().toLocaleLowerCase()
+  const filtered = useMemo(() => customers.filter(customer => `${customer.name} ${customer.phone}`.toLocaleLowerCase().includes(query)), [customers, query])
   return <section className="content-card">
     <div className="section-heading inside"><div><h2>دفتر الزبائن</h2><p>تابع رصيد كل زبون وحسابه بالتفصيل</p></div><div className="heading-actions"><button className="button button-quiet" onClick={onVoice}><span>🎙️</span> تسجيل بالصوت</button><button className="button button-primary" onClick={onAdd}><CirclePlus size={17} /> زبون جديد</button></div></div>
     <label className="search-field customer-search"><Search size={18} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="ابحث بالاسم أو رقم الهاتف..." /></label>
