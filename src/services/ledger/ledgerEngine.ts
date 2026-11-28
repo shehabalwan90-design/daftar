@@ -1,4 +1,6 @@
-import type { Customer, Product, Transaction, TransactionItem } from '../../types/ledger.types'
+import type { Customer, DateFilterMode, DebtorRatingColor, Product, Transaction, TransactionItem } from '../../types/ledger.types'
+
+const DAY_MS = 86400000
 
 export const customerBalance = (customer: Customer, transactions: Transaction[]) => {
   const own = transactions.filter(tx => tx.customerId === customer.id && (!customer.cycleStartedAt || tx.createdAt > customer.cycleStartedAt))
@@ -50,16 +52,16 @@ export const invoiceBalances = (transactions: Transaction[]) => {
     if (payment.invoiceId) {
       const due = remaining.get(payment.invoiceId)
       const invoice = invoices.find(item => item.id === payment.invoiceId)
-      if (due !== undefined && invoice) applyPayment(invoice, payment, Math.min(due, payment.amount))
+      if (due !== undefined && invoice) applyPayment(invoice, payment, Math.min(Math.max(0, due), payment.amount))
       continue
     }
 
     let unallocated = payment.amount
-    const oldestInvoices = invoices
+    const oldestInvoices = [...invoices]
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
     for (const invoice of oldestInvoices) {
       if (unallocated <= 0) break
-      const due = remaining.get(invoice.id) ?? 0
+      const due = Math.max(0, remaining.get(invoice.id) ?? 0)
       const paid = Math.min(due, unallocated)
       applyPayment(invoice, payment, paid)
       unallocated -= paid
@@ -68,8 +70,187 @@ export const invoiceBalances = (transactions: Transaction[]) => {
 
   return invoices
     .map(invoice => {
-      const due = remaining.get(invoice.id) ?? invoice.amount
-      return { invoice, paid: invoice.amount - due, remaining: due, payments: paymentHistory.get(invoice.id) ?? [] }
+      const due = Math.max(0, remaining.get(invoice.id) ?? invoice.amount)
+      return { invoice, paid: Math.max(0, invoice.amount - due), remaining: due, payments: paymentHistory.get(invoice.id) ?? [] }
     })
     .sort((left, right) => right.invoice.createdAt.localeCompare(left.invoice.createdAt))
+}
+
+export interface DebtorRating {
+  color: DebtorRatingColor
+  label: string
+}
+
+export const getDebtorRating = (customer: Customer, transactions: Transaction[], nowMs = Date.now()): DebtorRating => {
+  const ownAll = transactions.filter(tx => tx.customerId === customer.id)
+  const balance = customerBalance(customer, transactions)
+  const ownActive = ownAll.filter(tx => !customer.cycleStartedAt || tx.createdAt > customer.cycleStartedAt)
+  const debts = ownActive.filter(tx => tx.type === 'debt').sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const payments = ownAll.filter(tx => tx.type === 'payment').sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const cycleThresholdDays = customer.cycle === 'weekly' ? 7 : 15
+
+  const summaries = invoiceBalances(ownActive)
+  const unpaidSummaries = summaries.filter(item => item.remaining > 0)
+  const oldestUnpaidDate = unpaidSummaries.length
+    ? unpaidSummaries[unpaidSummaries.length - 1].invoice.createdAt
+    : balance.remaining > 0
+      ? (customer.cycleStartedAt ?? customer.createdAt)
+      : undefined
+
+  // Average days taken from debt to payment across settled/partially settled invoices
+  let delayDaysSum = 0
+  let delayCount = 0
+  for (const summary of summaries) {
+    if (!summary.payments.length) continue
+    const lastPay = summary.payments[summary.payments.length - 1].transaction.createdAt
+    const diffDays = Math.max(0, (new Date(lastPay).getTime() - new Date(summary.invoice.createdAt).getTime()) / DAY_MS)
+    delayDaysSum += diffDays
+    delayCount += 1
+  }
+  const avgDelayDays = delayCount ? delayDaysSum / delayCount : 0
+
+  if (balance.remaining <= 0) {
+    if (debts.length > 0 && avgDelayDays > cycleThresholdDays) {
+      return { color: 'yellow', label: 'يتأخر بالسداد' }
+    }
+    return { color: 'green', label: 'يسدد بسرعة' }
+  }
+
+  const daysSinceOldestUnpaid = oldestUnpaidDate
+    ? Math.max(0, (nowMs - new Date(oldestUnpaidDate).getTime()) / DAY_MS)
+    : 0
+  const daysSinceLastPayment = payments.length
+    ? Math.max(0, (nowMs - new Date(payments[payments.length - 1].createdAt).getTime()) / DAY_MS)
+    : daysSinceOldestUnpaid
+
+  if (
+    (balance.paid === 0 && daysSinceOldestUnpaid >= 21)
+    || (daysSinceOldestUnpaid > 30 && daysSinceLastPayment >= 30)
+    || (balance.paid > 0 && balance.paid < balance.debt * 0.2 && daysSinceOldestUnpaid > 30)
+  ) {
+    return { color: 'red', label: 'لا يسدد' }
+  }
+
+  if (
+    daysSinceOldestUnpaid > cycleThresholdDays
+    || (balance.paid === 0 && daysSinceOldestUnpaid >= 3)
+    || (delayCount > 0 && avgDelayDays > cycleThresholdDays)
+  ) {
+    return { color: 'yellow', label: 'يتأخر بالسداد' }
+  }
+
+  return { color: 'green', label: 'يسدد بسرعة' }
+}
+
+export const localDateKey = (dateInput: Date | string = new Date()): string => {
+  const date = typeof dateInput === 'string' ? new Date(dateInput) : dateInput
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+export const isSameLocalDay = (iso: string, dayKey: string): boolean => localDateKey(iso) === dayKey
+
+export const isInCurrentWeek = (iso: string, now = new Date()): boolean => {
+  const target = new Date(iso)
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0)
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
+  return target >= start && target <= end
+}
+
+export const isInCurrentMonth = (iso: string, now = new Date()): boolean => {
+  const target = new Date(iso)
+  return target.getFullYear() === now.getFullYear() && target.getMonth() === now.getMonth()
+}
+
+export const filterTransactionsByDate = (
+  transactions: Transaction[],
+  mode: DateFilterMode,
+  customDate = '',
+  now = new Date(),
+): Transaction[] => {
+  if (mode === 'all') return transactions
+  const todayKey = localDateKey(now)
+  if (mode === 'today') return transactions.filter(tx => isSameLocalDay(tx.createdAt, todayKey))
+  if (mode === 'week') return transactions.filter(tx => isInCurrentWeek(tx.createdAt, now))
+  if (mode === 'month') return transactions.filter(tx => isInCurrentMonth(tx.createdAt, now))
+  if (mode === 'custom' && customDate) return transactions.filter(tx => isSameLocalDay(tx.createdAt, customDate))
+  return transactions
+}
+
+export interface OverdueDebtorInfo {
+  customer: Customer
+  remaining: number
+  oldestDebtDate: string
+  daysOverdue: number
+  overdueAmount: number
+}
+
+export interface DashboardMetrics {
+  todayDebts: number
+  monthDebts: number
+  monthPaid: number
+  totalRemaining: number
+  overdue30: OverdueDebtorInfo[]
+}
+
+export const computeDashboardMetrics = (customers: Customer[], transactions: Transaction[], now = new Date()): DashboardMetrics => {
+  const nowMs = now.getTime()
+  const todayKey = localDateKey(now)
+  const todayDebts = transactions
+    .filter(tx => tx.type === 'debt' && isSameLocalDay(tx.createdAt, todayKey))
+    .reduce((sum, tx) => sum + tx.amount, 0)
+  const monthDebts = transactions
+    .filter(tx => tx.type === 'debt' && isInCurrentMonth(tx.createdAt, now))
+    .reduce((sum, tx) => sum + tx.amount, 0)
+  const monthPaid = transactions
+    .filter(tx => tx.type === 'payment' && isInCurrentMonth(tx.createdAt, now))
+    .reduce((sum, tx) => sum + tx.amount, 0)
+
+  let totalRemaining = 0
+  const overdue30: OverdueDebtorInfo[] = []
+
+  for (const customer of customers) {
+    const balance = customerBalance(customer, transactions)
+    totalRemaining += balance.remaining
+    if (balance.remaining <= 0) continue
+
+    const ownActive = transactions.filter(tx => tx.customerId === customer.id && (!customer.cycleStartedAt || tx.createdAt > customer.cycleStartedAt))
+    const summaries = invoiceBalances(ownActive)
+    const oldUnpaid = summaries.filter(item => {
+      if (item.remaining <= 0) return false
+      const ageDays = (nowMs - new Date(item.invoice.createdAt).getTime()) / DAY_MS
+      return ageDays > 30
+    })
+
+    if (oldUnpaid.length > 0) {
+      const oldest = oldUnpaid[oldUnpaid.length - 1]
+      const daysOverdue = Math.floor((nowMs - new Date(oldest.invoice.createdAt).getTime()) / DAY_MS)
+      const overdueAmount = oldUnpaid.reduce((sum, item) => sum + item.remaining, 0)
+      overdue30.push({
+        customer,
+        remaining: balance.remaining,
+        oldestDebtDate: oldest.invoice.createdAt,
+        daysOverdue,
+        overdueAmount,
+      })
+    } else if (customer.openingBalance > 0) {
+      const refDate = customer.cycleStartedAt ?? customer.createdAt
+      const daysOverdue = Math.floor((nowMs - new Date(refDate).getTime()) / DAY_MS)
+      if (daysOverdue > 30) {
+        overdue30.push({
+          customer,
+          remaining: balance.remaining,
+          oldestDebtDate: refDate,
+          daysOverdue,
+          overdueAmount: balance.remaining,
+        })
+      }
+    }
+  }
+
+  overdue30.sort((a, b) => b.daysOverdue - a.daysOverdue || b.overdueAmount - a.overdueAmount)
+
+  return { todayDebts, monthDebts, monthPaid, totalRemaining, overdue30 }
 }

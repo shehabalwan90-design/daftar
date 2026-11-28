@@ -1,208 +1,543 @@
-import { useState } from 'react'
-import { Check, Mic, Mic2, Plus, TriangleAlert, X } from 'lucide-react'
-import { parseArabicVoice, listenForArabicSpeech } from '../../services/ai/voiceParserService'
-import { buildItemsFromCatalog, checkCreditLimit, transactionAmount } from '../../services/ledger/ledgerEngine'
-import type { Product, ProductDraft, Transaction, TransactionItem, TransactionType, VoiceParseResult } from '../../types/ledger.types'
-import type { CustomerWithBalance } from '../dashboard/DashboardView'
-import { Field, Modal, money } from '../shared'
+import { useEffect, useRef, useState } from 'react'
+import {
+  AlertOctagon,
+  Bot,
+  Check,
+  History,
+  Mic,
+  Printer,
+  Send,
+  Share2,
+  Trash2,
+  X,
+} from 'lucide-react'
+import {
+  runAssistantCommand,
+  type AccountStatementData,
+  type PendingAssistantAction,
+} from '../../services/ai/assistantEngine'
+import { listenForArabicSpeech } from '../../services/ai/voiceParserService'
+import { invoicePdfBlob, printDocumentElement } from '../../services/invoices/invoicePdf'
+import type {
+  CashSale,
+  Customer,
+  Product,
+  Supplier,
+  SupplierTransaction,
+  Transaction,
+  TransactionItem,
+  TransactionType,
+} from '../../types/ledger.types'
+import { Modal, useCurrency, useMoney } from '../shared'
 
-const aliasStorageKey = (shopId: string) => `daftari-smart-aliases:${shopId}`
-
-const readAliases = (shopId: string): Record<string, string> => {
-  const saved = localStorage.getItem(aliasStorageKey(shopId))
-  if (!saved) return {}
-  try {
-    const parsed: unknown = JSON.parse(saved)
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
-    }
-    console.error('Daftari Smart: saved customer aliases have an invalid format')
-  } catch (issue) {
-    console.error('Daftari Smart: could not read saved customer aliases', issue)
-  }
-  return {}
+interface ChatMessage {
+  id: string
+  sender: 'user' | 'bot'
+  text: string
+  timestamp: string
+  disambiguation?: { customers: Customer[]; originalCommand: string }
+  disambiguateSuppliers?: { suppliers: Supplier[]; originalCommand: string }
+  pendingAction?: PendingAssistantAction
+  actionStatus?: 'pending' | 'confirmed' | 'cancelled'
+  statement?: AccountStatementData
+  dailyReportShareText?: string
+  openDailyReport?: boolean
 }
 
-export const VoiceLedgerModal = ({ customers, products, transactions, shopId, onSave, onSaveProduct, onManual, onClose }: {
-  customers: CustomerWithBalance[]
+interface ActionHistoryEntry {
+  id: string
+  summary: string
+  timestamp: string
+}
+
+const historyKey = (shopId: string) => `daftar-ai-action-history:${shopId}`
+
+const readHistory = (shopId: string): ActionHistoryEntry[] => {
+  try {
+    const raw = localStorage.getItem(historyKey(shopId))
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+const quickSuggestions = [
+  'كم باقي لي عند الناس؟',
+  'من أكثر واحد مديون؟',
+  'كم بعت اليوم؟',
+  'من اللي ما سدد له شهر؟',
+  'وش المنتجات اللي بتخلص؟',
+  'اعمل تقرير اليوم',
+]
+
+export const VoiceLedgerModal = ({
+  customers,
+  products,
+  transactions,
+  suppliers,
+  supplierTransactions,
+  cashSales,
+  shopId,
+  shopName,
+  onSaveTransaction,
+  onAddCustomer,
+  onDeleteTransaction,
+  onPaySupplier,
+  onToggleBlock,
+  onOpenDailyReport,
+  onClose,
+}: {
+  customers: Customer[]
   products: Product[]
   transactions: Transaction[]
+  suppliers: Supplier[]
+  supplierTransactions: SupplierTransaction[]
+  cashSales: CashSale[]
   shopId: string
-  onSave: (input: { customerId: string; type: TransactionType; items: TransactionItem[]; amount: number }) => void
-  onSaveProduct: (product: ProductDraft) => void
-  onManual: (input: { customerId?: string; type: TransactionType; amount?: number; note?: string }) => void
+  shopName: string
+  onSaveTransaction: (input: { customerId: string; type: TransactionType; items: TransactionItem[]; amount: number; note?: string }) => void
+  onAddCustomer: (input: { name: string; phone: string; creditLimit: number; cycle: 'monthly' }) => Promise<Customer>
+  onDeleteTransaction: (transactionId: string) => void
+  onPaySupplier: (input: { supplierId: string; amount: number; note?: string }) => void
+  onToggleBlock: (customerId: string, blocked: boolean) => void
+  onOpenDailyReport: () => void
   onClose: () => void
 }) => {
-  const [utterance, setUtterance] = useState('')
-  const [reply, setReply] = useState('')
-  const [result, setResult] = useState<VoiceParseResult | null>(null)
-  const [selectedCustomer, setSelectedCustomer] = useState<CustomerWithBalance | null>(null)
-  const [items, setItems] = useState<TransactionItem[]>([])
-  const [missing, setMissing] = useState<string[]>([])
-  const [missingPrice, setMissingPrice] = useState('')
-  const [error, setError] = useState('')
-  const [answer, setAnswer] = useState('')
+  const currency = useCurrency()
+  const fmt = useMoney()
+  const [input, setInput] = useState('')
   const [listening, setListening] = useState(false)
-  const [preview, setPreview] = useState(false)
-  const [recordedAmount, setRecordedAmount] = useState<number | undefined>()
-  const [aliases, setAliases] = useState<Record<string, string>>(() => readAliases(shopId))
-  const [pendingCommand, setPendingCommand] = useState('')
-  const [pendingCustomerIds, setPendingCustomerIds] = useState<string[]>([])
+  const [showHistory, setShowHistory] = useState(false)
+  const [history, setHistory] = useState<ActionHistoryEntry[]>(() => readHistory(shopId))
+  const [blockedAck, setBlockedAck] = useState<Record<string, boolean>>({})
+  const [statementForPdf, setStatementForPdf] = useState<AccountStatementData | null>(null)
+  const statementRef = useRef<HTMLDivElement>(null)
+  const feedRef = useRef<HTMLDivElement>(null)
 
-  const rememberAlias = (customer: CustomerWithBalance, alias?: string) => {
-    if (!alias || aliases[alias] === customer.id) return
-    const nextAliases = { ...aliases, [alias]: customer.id }
-    localStorage.setItem(aliasStorageKey(shopId), JSON.stringify(nextAliases))
-    setAliases(nextAliases)
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      id: 'welcome',
+      sender: 'bot',
+      text: 'أهلاً بك في المساعد الذكي لدفتر! اكتب أو تكلّم باليمني كأنك تكلم العامل — مثال: «كم على أحمد؟» أو «ضيف على حساب جابر كيس سكر ب 8000» أو «اجمع لي حساب أحمد محمد علي».',
+      timestamp: new Date().toISOString(),
+    },
+  ])
+
+  useEffect(() => {
+    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' })
+  }, [messages])
+
+  const logHistory = (summary: string) => {
+    const entry: ActionHistoryEntry = {
+      id: crypto.randomUUID(),
+      summary,
+      timestamp: new Date().toISOString(),
+    }
+    const next = [entry, ...history].slice(0, 100)
+    setHistory(next)
+    localStorage.setItem(historyKey(shopId), JSON.stringify(next))
   }
 
-  const confirm = () => {
-    if (!selectedCustomer || !result || result.action === 'balance') return
-    if (missing.length) {
-      setError(`أدخل سعر «${missing[0]}» أولاً.`)
-      return
+  const submitCommand = (rawText: string) => {
+    const trimmed = rawText.trim()
+    if (!trimmed) return
+    const now = new Date().toISOString()
+    const userMsg: ChatMessage = { id: crypto.randomUUID(), sender: 'user', text: trimmed, timestamp: now }
+    const lastBot = [...messages].reverse().find(m => m.sender === 'bot')
+    let effectiveCommand = trimmed
+    let response = runAssistantCommand(effectiveCommand, {
+      shopId,
+      shopName,
+      currency,
+      customers,
+      products,
+      transactions,
+      suppliers,
+      supplierTransactions,
+      cashSales,
+    })
+
+    if (response.replyText === 'ما فهمت، ممكن تعيد؟' && lastBot?.disambiguation) {
+      effectiveCommand = `${lastBot.disambiguation.originalCommand} ${trimmed}`
+      response = runAssistantCommand(effectiveCommand, {
+        shopId,
+        shopName,
+        currency,
+        customers,
+        products,
+        transactions,
+        suppliers,
+        supplierTransactions,
+        cashSales,
+      })
+    } else if (response.replyText === 'ما فهمت، ممكن تعيد؟' && lastBot?.disambiguateSuppliers) {
+      effectiveCommand = `${lastBot.disambiguateSuppliers.originalCommand} ${trimmed}`
+      response = runAssistantCommand(effectiveCommand, {
+        shopId,
+        shopName,
+        currency,
+        customers,
+        products,
+        transactions,
+        suppliers,
+        supplierTransactions,
+        cashSales,
+      })
     }
-    if (result.type === 'debt' && !items.length) {
-      setError('أضف تفاصيل الأصناف لتسجيل الفاتورة، أو أكملها يدوياً.')
-      return
+
+    const botMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      sender: 'bot',
+      text: response.replyText,
+      timestamp: new Date().toISOString(),
+      disambiguation: response.disambiguation,
+      disambiguateSuppliers: response.disambiguateSuppliers,
+      pendingAction: response.pendingAction,
+      actionStatus: response.pendingAction ? 'pending' : undefined,
+      statement: response.statement,
+      dailyReportShareText: response.dailyReportShareText,
+      openDailyReport: response.openDailyReport,
     }
-    if (amount <= 0) {
-      setError('أدخل مبلغ الحركة أولاً.')
-      return
-    }
-    onSave({ customerId: selectedCustomer.id, type: result.type, items: result.type === 'debt' ? items : [], amount })
-    if (result.explicitCustomer) rememberAlias(selectedCustomer, result.learnedAlias)
-    onClose()
+
+    setMessages(current => [...current, userMsg, botMsg])
+    setInput('')
   }
 
-  const handleReply = (text: string) => {
-    const normalized = text.trim().toLowerCase().replace(/[ًٌٍَُِّْـ]/g, '')
-    if (/^(نعم|ايوه|أيوه|ايوا|ايو|aywa|yes|سجل|sajel|تمام|tamam|تم)$/.test(normalized)) {
-      confirm()
+  const handleConfirmAction = async (msgId: string, action: PendingAssistantAction) => {
+    if (action.kind === 'add_debt' && action.customer.blocked && !blockedAck[msgId]) {
       return
     }
-    if (/^(لا|لأ|الغاء|إلغاء|no|cancel)$/.test(normalized)) {
-      setPreview(false)
-      setReply('')
-      setError('تم إلغاء الحركة، ما تسجل أي مبلغ.')
-      return
+    let summary = ''
+    if (action.kind === 'add_debt') {
+      onSaveTransaction({
+        customerId: action.customer.id,
+        type: 'debt',
+        items: action.items,
+        amount: action.amount,
+        note: action.note,
+      })
+      summary = `تسجيل دين على ${action.customer.name} بمبلغ ${fmt(action.amount)}`
+    } else if (action.kind === 'add_payment') {
+      onSaveTransaction({
+        customerId: action.customer.id,
+        type: 'payment',
+        items: [],
+        amount: action.amount,
+        note: action.note,
+      })
+      summary = `تسجيل سداد من ${action.customer.name} بمبلغ ${fmt(action.amount)}`
+    } else if (action.kind === 'add_customer') {
+      await onAddCustomer({ name: action.name, phone: action.phone, creditLimit: 0, cycle: 'monthly' })
+      summary = `إضافة زبون جديد: ${action.name}`
+    } else if (action.kind === 'delete_last_tx') {
+      onDeleteTransaction(action.transaction.id)
+      summary = `حذف آخر عملية للزبون ${action.customer.name} (${fmt(action.transaction.amount)})`
+    } else if (action.kind === 'pay_supplier') {
+      onPaySupplier({ supplierId: action.supplier.id, amount: action.amount, note: 'سداد عبر المساعد الذكي' })
+      summary = `سداد للمورد ${action.supplier.name} بمبلغ ${fmt(action.amount)}`
+    } else if (action.kind === 'toggle_block') {
+      onToggleBlock(action.customer.id, action.blocked)
+      summary = `${action.blocked ? 'حظر' : 'فك الحظر عن'} ${action.customer.name}`
     }
-    setError('قل أو اكتب: نعم للتسجيل، أو لا للإلغاء.')
+
+    logHistory(summary)
+    setMessages(current => [
+      ...current.map(m => m.id === msgId ? { ...m, actionStatus: 'confirmed' as const } : m),
+      {
+        id: crypto.randomUUID(),
+        sender: 'bot',
+        text: `✅ تم التنفيذ والحفظ: ${summary}`,
+        timestamp: new Date().toISOString(),
+      },
+    ])
   }
 
-  const parse = (text: string) => {
-    let command = text
-    if (pendingCommand) {
-      const clarification = parseArabicVoice(text, customers, products, aliases)
-      const clarifiedCustomer = customers.find(customer => customer.id === pendingCustomerIds.find(id => id === customer.id) && customer.name === clarification.customerName)
-      if (clarifiedCustomer && clarification.action === 'unknown') command = `${pendingCommand} ${text}`
-    }
-    setPendingCommand('')
-    setPendingCustomerIds([])
-    const parsed = parseArabicVoice(command, customers, products, aliases)
-    setAnswer('')
-    setError('')
-    setResult(parsed)
-    setUtterance(command)
-
-    if (parsed.customerMatches.length > 1) {
-      const firstName = parsed.customerName || parsed.customerMatches[0].split(/\s+/)[0]
-      setPendingCommand(command)
-      setPendingCustomerIds(customers.filter(customer => parsed.customerMatches.includes(customer.name)).map(customer => customer.id))
-      setSelectedCustomer(null)
-      setPreview(false)
-      setError(`أي ${firstName} تقصد؟ اختر الاسم الكامل ورقم الهاتف من القائمة.`)
-      return
-    }
-    const customer = customers.find(item => item.name === parsed.customerName)
-    if (parsed.unclear || !customer) {
-      setSelectedCustomer(null)
-      setPreview(false)
-      setError('ما فهمت الاسم أو الحركة بوضوح. قل اسم الزبون كامل والمبلغ أو المنتج.')
-      return
-    }
-    setSelectedCustomer(customer)
-    if (parsed.action === 'balance') {
-      setPreview(false)
-      setAnswer(`باقي على ${customer.name} ${money(customer.remaining)}.`)
-      if (parsed.explicitCustomer) rememberAlias(customer, parsed.learnedAlias)
-      return
-    }
-    if (parsed.action === 'unknown') {
-      setPreview(false)
-      setError('حدد الحركة: تسجيل دين، خصم أو سداد، أو سؤال عن الرصيد.')
-      return
-    }
-    const lookup = parsed.type === 'debt'
-      ? buildItemsFromCatalog(parsed.items, products)
-      : { items: [], missing: [] }
-    setItems(lookup.items)
-    setMissing(lookup.missing)
-    setRecordedAmount(parsed.amount)
-    setReply('')
-    setPreview(true)
+  const handleCancelAction = (msgId: string) => {
+    setMessages(current => [
+      ...current.map(m => m.id === msgId ? { ...m, actionStatus: 'cancelled' as const } : m),
+      {
+        id: crypto.randomUUID(),
+        sender: 'bot',
+        text: 'تم الإلغاء ولم يتسجل أي تغيير.',
+        timestamp: new Date().toISOString(),
+      },
+    ])
   }
 
   const listen = async () => {
     setListening(true)
-    setError('')
     try {
       const transcript = await listenForArabicSpeech()
-      if (preview) {
-        setReply(transcript)
-        handleReply(transcript)
-      } else {
-        setUtterance(transcript)
-        parse(transcript)
-      }
+      submitCommand(transcript)
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'تعذّر التقاط الصوت')
-    } finally { setListening(false) }
+      setMessages(current => [...current, {
+        id: crypto.randomUUID(),
+        sender: 'bot',
+        text: issue instanceof Error ? issue.message : 'تعذّر التقاط الصوت.',
+        timestamp: new Date().toISOString(),
+      }])
+    } finally {
+      setListening(false)
+    }
   }
 
-  const registerMissingProduct = () => {
-    const price = Number(missingPrice)
-    if (!missing[0] || !Number.isFinite(price) || price <= 0) return
-    const nowId = crypto.randomUUID()
-    const product: Product = { id: nowId, shopId, name: missing[0], category: 'عام', price, unit: 'قطعة', active: true, updatedAt: new Date().toISOString() }
-    onSaveProduct(product)
-    const quantity = result?.items.find(item => item.name === product.name)?.qty ?? 1
-    setItems(current => [...current, { productId: nowId, productName: product.name, qty: quantity, unitPriceAtTime: price, total: price * quantity }])
-    setMissing(current => current.slice(1))
-    setMissingPrice('')
+  const exportStatementPdf = async (statement: AccountStatementData, mode: 'download' | 'print') => {
+    setStatementForPdf(statement)
+    window.setTimeout(() => {
+      void (async () => {
+        if (!statementRef.current) return
+        if (mode === 'print') {
+          printDocumentElement(statementRef.current, `كشف حساب ${statement.customer.name}`)
+          return
+        }
+        const blob = await invoicePdfBlob(statementRef.current)
+        const url = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = `daftar-statement-${statement.customer.name}.pdf`
+        document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      })()
+    }, 100)
   }
 
-  const amount = transactionAmount(items, recordedAmount)
-  const credit = selectedCustomer && result?.type === 'debt' && result.action !== 'balance' ? checkCreditLimit(selectedCustomer, transactions, amount) : null
-  const manual = () => {
-    const customer = customers.find(item => item.name === result?.customerName)
-    onManual({ customerId: customer?.id, type: result?.type ?? 'debt', amount: recordedAmount, note: utterance })
-    onClose()
+  const shareStatementWhatsApp = (statement: AccountStatementData) => {
+    const lines = statement.lines.map(l => `- ${l.dateLabel} - ${l.itemLabel} - ${fmt(l.amount)}`).join('\n')
+    const text = [
+      `كشف حساب من ${shopName}`,
+      `${statement.customer.name}${statement.customer.phone ? ` (${statement.customer.phone})` : ''}`,
+      `الإجمالي: ${fmt(statement.totalDebt)}`,
+      lines,
+      `المسدّد: ${fmt(statement.totalPaid)}`,
+      `المتبقي: ${fmt(statement.remaining)}`,
+    ].join('\n')
+    const phoneDigits = statement.customer.phone.replace(/\D/g, '')
+    const url = phoneDigits
+      ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`
+    window.open(url, '_blank', 'noopener,noreferrer')
   }
 
-  return <Modal title="دفترّي الذكي" onClose={onClose} wide>
-    {!preview ? <div className="voice-content">
-      <p className="voice-intro">اكتب أو قل أمراً مثل: «سجّل على أحمد ٥٠٠٠» أو «كم باقي على أحمد؟»</p>
-      <button className={`voice-record ${listening ? 'listening' : ''}`} onClick={() => void listen()} disabled={listening} aria-label="ابدأ التسجيل"><Mic size={27} /><span>{listening ? 'أستمع إليك الآن...' : 'اضغط للتحدث'}</span><small>{listening ? 'تحدث بوضوح' : 'عربي أو إنجليزي'}</small></button>
-      <div className="voice-divider"><span>أو اكتب الأمر</span></div>
-      <Field label="أمر دفتري الذكي"><textarea rows={3} value={utterance} onChange={event => setUtterance(event.target.value)} placeholder="سجّل على أحمد كيس سكر" /></Field>
-      {answer && <div className="smart-answer" role="status">{answer}</div>}
-      {error && <div className="inline-alert"><TriangleAlert size={18} /><span>{error}</span>{result?.customerMatches.length === 0 && <button className="button button-outline" onClick={manual}>إدخال يدوي</button>}</div>}
-      {pendingCustomerIds.length > 1 && <div className="voice-customer-options" aria-label="اختر الزبون">{customers.filter(customer => pendingCustomerIds.includes(customer.id)).map(customer => <button key={customer.id} onClick={() => { const command = `${pendingCommand} ${customer.name}`; setPendingCommand(''); setPendingCustomerIds([]); parse(command) }}><strong>{customer.name}</strong><small dir="ltr">{customer.phone || 'لا يوجد رقم هاتف'}</small></button>)}</div>}
-      <div className="modal-actions"><button className="button button-quiet" onClick={onClose}>إلغاء</button><button className="button button-primary" onClick={() => parse(utterance)} disabled={!utterance.trim()}><Mic2 size={17} /> فهم الأمر</button></div>
-    </div> : <div className="voice-content">
-      <div className="preview-heading"><span className="preview-check"><Check size={19} /></span><div><h3>راجع قبل التسجيل</h3><p>ما تسجل أي مبلغ إلا بعد تأكيدك</p></div></div>
-      <div className="preview-customer"><span className="customer-avatar">{selectedCustomer?.name.slice(0, 1)}</span><div><small>الزبون</small><strong>{selectedCustomer?.name}</strong></div><span className={`transaction-type-chip ${result?.type}`}>{result?.action === 'deduct' ? 'خصم / سداد' : 'دين جديد'}</span></div>
-      {items.length > 0 && <div className="preview-items">{items.map((item, index) => <div key={`${item.productId}-${index}`}><span>{item.qty} × {money(item.unitPriceAtTime)} = {money(item.total)} <small>({item.productName})</small></span><strong>{money(item.total)}</strong></div>)}</div>}
-      {!!missing.length && <div className="missing-product"><TriangleAlert size={18} /><div><strong>ما عندي سعر «{missing[0]}»، كم سعره في محلك؟</strong><p>بحفظ السعر لهذا المحل فقط، وبعدها أعرض الحركة للتأكيد.</p><div className="missing-price-row"><input type="number" min="1" value={missingPrice} onChange={event => setMissingPrice(event.target.value)} placeholder="السعر بالريال" /><button className="button button-primary" onClick={registerMissingProduct} disabled={!missingPrice || Number(missingPrice) <= 0}><Plus size={16} /> حفظ السعر</button></div></div></div>}
-      {result?.type === 'payment' && <div className="manual-amount"><Field label="مبلغ الخصم أو السداد بالريال"><input type="number" min="1" value={recordedAmount ?? ''} onChange={event => setRecordedAmount(Number(event.target.value))} placeholder="أدخل المبلغ" /></Field></div>}
-      {credit && credit.exceededBy > 0 && <div className="inline-alert warning-alert"><TriangleAlert size={18} /><span>تجاوز سقف الدين بـ {money(credit.exceededBy)}</span></div>}
-      <div className="preview-total"><span>{result?.action === 'deduct' ? 'مبلغ الخصم / السداد' : 'الإجمالي'}</span><strong>{missing.length ? 'بانتظار تحديد السعر' : money(amount)}</strong></div>
-      <p className="confirmation-prompt">{result?.action === 'deduct' ? 'بخصم من' : 'بسجل على'} {selectedCustomer?.name} مبلغ {money(amount)}{items.length ? ` مقابل ${items.map(item => `${item.qty} × ${item.productName}`).join('، ')}` : ''}. قل أو اكتب «أيوه» للتسجيل.</p>
-      <div className="confirmation-reply"><Field label="ردّك"><input value={reply} onChange={event => setReply(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') handleReply(reply) }} placeholder="اكتب أيوه أو لا" /></Field><button className={`icon-button ${listening ? 'listening' : ''}`} onClick={() => void listen()} disabled={listening} aria-label="رد صوتياً"><Mic size={19} /></button></div>
-      {error && <div className="inline-alert" role="alert"><TriangleAlert size={18} /><span>{error}</span></div>}
-      {result?.type === 'debt' && !items.length && <button className="button button-outline" onClick={manual}>إكمال الفاتورة يدوياً</button>}
-      <div className="modal-actions"><button className="button button-quiet" onClick={() => { setPreview(false); setError('') }}><X size={16} /> تعديل</button><button className="button button-quiet" onClick={() => handleReply('لا')}>إلغاء</button><button className="button button-primary" onClick={() => handleReply(reply)} disabled={!!missing.length || amount <= 0 || !reply.trim()}>تأكيد وتسجيل</button></div>
-    </div>}
+  return <Modal title="المساعد الذكي — دَفتر" onClose={onClose} wide>
+    <div className="wa-chat-shell">
+      <header className="wa-chat-header">
+        <div className="wa-bot-avatar"><Bot size={20} /></div>
+        <div className="wa-bot-meta">
+          <strong>مساعد {shopName} الذكي</strong>
+          <small><span className="wa-online-dot" /> يفهم اللهجة اليمنية بالصوت والكتابة</small>
+        </div>
+        <button type="button" className="button button-outline-light wa-history-btn" onClick={() => setShowHistory(v => !v)}>
+          <History size={15} /> {showHistory ? 'المحادثة' : `السجل (${history.length})`}
+        </button>
+      </header>
+
+      {showHistory ? (
+        <div className="wa-history-panel">
+          <div className="wa-history-head">
+            <strong>سجل عمليات المساعد الذكي</strong>
+            {history.length > 0 && (
+              <button type="button" className="text-button" onClick={() => { setHistory([]); localStorage.removeItem(historyKey(shopId)) }}>
+                <Trash2 size={14} /> مسح السجل
+              </button>
+            )}
+          </div>
+          {history.length ? (
+            <div className="wa-history-list">
+              {history.map(item => (
+                <div key={item.id} className="wa-history-item">
+                  <strong>{item.summary}</strong>
+                  <small>{new Date(item.timestamp).toLocaleString('ar-YE', { dateStyle: 'medium', timeStyle: 'short' })}</small>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="empty-state compact"><strong>لا توجد عمليات مسجلة بعد</strong><p>كل عملية تؤكدها عبر المساعد ستُحفظ هنا بالتاريخ والوقت.</p></div>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="wa-chat-feed" ref={feedRef}>
+            {messages.map(msg => (
+              <div key={msg.id} className={`wa-bubble-row ${msg.sender}`}>
+                <article className={`wa-bubble ${msg.sender}`}>
+                  <p className="wa-bubble-text">{msg.text}</p>
+
+                  {msg.disambiguation && (
+                    <div className="wa-choice-list">
+                      {msg.disambiguation.customers.map(cust => (
+                        <button
+                          key={cust.id}
+                          type="button"
+                          className="wa-choice-btn"
+                          onClick={() => submitCommand(`${msg.disambiguation!.originalCommand} ${cust.name}`)}
+                        >
+                          <strong>{cust.name}</strong>
+                          <small dir="ltr">{cust.phone || 'لا يوجد رقم هاتف'}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.disambiguateSuppliers && (
+                    <div className="wa-choice-list">
+                      {msg.disambiguateSuppliers.suppliers.map(sup => (
+                        <button
+                          key={sup.id}
+                          type="button"
+                          className="wa-choice-btn"
+                          onClick={() => submitCommand(`${msg.disambiguateSuppliers!.originalCommand} ${sup.name}`)}
+                        >
+                          <strong>{sup.name}</strong>
+                          <small dir="ltr">{sup.phone || 'مورد'}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.pendingAction && msg.actionStatus === 'pending' && (
+                    <div className="wa-confirm-box">
+                      {msg.pendingAction.kind === 'add_debt' && msg.pendingAction.customer.blocked && (
+                        <div className="blocked-red-warning">
+                          <div className="blocked-red-warning-head">
+                            <AlertOctagon size={18} />
+                            <strong>انتبه! هذا الزبون عليه دين قديم وما سدد، هل أنت متأكد تبغى تدينه؟</strong>
+                          </div>
+                          <label className="blocked-confirm-check">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(blockedAck[msg.id])}
+                              onChange={event => setBlockedAck(prev => ({ ...prev, [msg.id]: event.target.checked }))}
+                            />
+                            <span>نعم، متأكد أريد تسجيل الدين رغم الحظر</span>
+                          </label>
+                        </div>
+                      )}
+                      <div className="wa-confirm-actions">
+                        <button
+                          type="button"
+                          className="button button-primary"
+                          disabled={msg.pendingAction.kind === 'add_debt' && Boolean(msg.pendingAction.customer.blocked) && !blockedAck[msg.id]}
+                          onClick={() => void handleConfirmAction(msg.id, msg.pendingAction!)}
+                        >
+                          <Check size={15} /> تأكيد
+                        </button>
+                        <button type="button" className="button button-quiet" onClick={() => handleCancelAction(msg.id)}>
+                          <X size={15} /> إلغاء
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {msg.statement && (
+                    <div className="wa-bubble-actions">
+                      <button type="button" className="button button-outline" onClick={() => void exportStatementPdf(msg.statement!, 'download')}>
+                        <Printer size={15} /> تنزيل PDF
+                      </button>
+                      <button type="button" className="button button-outline" onClick={() => void exportStatementPdf(msg.statement!, 'print')}>
+                        <Printer size={15} /> طباعة
+                      </button>
+                      <button type="button" className="button whatsapp-button" onClick={() => shareStatementWhatsApp(msg.statement!)}>
+                        <Share2 size={15} /> مشاركة واتساب
+                      </button>
+                    </div>
+                  )}
+
+                  {msg.dailyReportShareText && (
+                    <div className="wa-bubble-actions">
+                      {msg.openDailyReport && (
+                        <button type="button" className="button button-outline" onClick={() => { onOpenDailyReport(); onClose() }}>
+                          <Printer size={15} /> فتح التقرير وطباعة PDF
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="button whatsapp-button"
+                        onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(msg.dailyReportShareText!)}`, '_blank', 'noopener,noreferrer')}
+                      >
+                        <Share2 size={15} /> مشاركة واتساب
+                      </button>
+                    </div>
+                  )}
+
+                  <span className="wa-bubble-time">
+                    {new Date(msg.timestamp).toLocaleTimeString('ar-YE', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                </article>
+              </div>
+            ))}
+          </div>
+
+          <div className="wa-quick-chips">
+            {quickSuggestions.map(chip => (
+              <button key={chip} type="button" onClick={() => submitCommand(chip)}>{chip}</button>
+            ))}
+          </div>
+
+          <form
+            className="wa-composer"
+            onSubmit={event => {
+              event.preventDefault()
+              submitCommand(input)
+            }}
+          >
+            <button
+              type="button"
+              className={`wa-mic-btn ${listening ? 'listening' : ''}`}
+              onClick={() => void listen()}
+              disabled={listening}
+              aria-label="تحدث بالميكروفون"
+              title="اضغط للتحدث بالعربي"
+            >
+              <Mic size={20} />
+            </button>
+            <input
+              value={input}
+              onChange={event => setInput(event.target.value)}
+              placeholder={listening ? 'أستمع إليك الآن...' : 'اكتب سؤالك أو أمرك باليمني...'}
+            />
+            <button type="submit" className="wa-send-btn" disabled={!input.trim()} aria-label="إرسال">
+              <Send size={18} />
+            </button>
+          </form>
+        </>
+      )}
+    </div>
+
+    {statementForPdf && (
+      <div style={{ position: 'fixed', left: '-10000px', top: 0, width: '760px' }}>
+        <div className="invoice-pdf-document" ref={statementRef} dir="rtl">
+          <header className="invoice-pdf-header">
+            <div><strong>{shopName}</strong><span>كشف حساب تفصيلي</span></div>
+            <b>دَفتر</b>
+          </header>
+          <section className="invoice-pdf-info">
+            <div><small>المدين</small><strong>{statementForPdf.customer.name}</strong>{statementForPdf.customer.phone && <span>{statementForPdf.customer.phone}</span>}</div>
+            <div><small>تاريخ الكشف</small><strong>{new Date().toLocaleDateString('ar-YE', { year: 'numeric', month: 'long', day: 'numeric' })}</strong></div>
+          </section>
+          <table className="invoice-pdf-table">
+            <thead><tr><th>التاريخ والوقت</th><th>الصنف / البيان</th><th>المبلغ</th></tr></thead>
+            <tbody>
+              {statementForPdf.lines.length ? statementForPdf.lines.map((line, i) => (
+                <tr key={i}><td>{line.dateLabel}</td><td>{line.itemLabel}</td><td>{fmt(line.amount)}</td></tr>
+              )) : <tr><td colSpan={3}>لا توجد فواتير دين مسجلة</td></tr>}
+            </tbody>
+          </table>
+          <section className="invoice-pdf-totals">
+            <div><span>الإجمالي</span><strong>{fmt(statementForPdf.totalDebt)}</strong></div>
+            <div><span>المسدّد</span><strong>{fmt(statementForPdf.totalPaid)}</strong></div>
+            <div><span>المتبقي</span><strong>{fmt(statementForPdf.remaining)}</strong></div>
+          </section>
+          <footer className="invoice-pdf-footer">
+            <strong>شكراً لتعاملكم معنا — Thank you</strong>
+            <div className="invoice-pdf-signature"><span>التوقيع: __________________</span><span dir="ltr">Signature: __________________</span></div>
+            <small>Generated by Daftar App</small>
+          </footer>
+        </div>
+      </div>
+    )}
   </Modal>
 }

@@ -1,7 +1,10 @@
 export type ShopType = 'grocery' | 'pharmacy' | 'hospital' | 'cafeteria' | 'clothing' | 'mobile' | 'building' | 'produce' | 'other'
 export type CycleFrequency = 'weekly' | 'monthly'
 export type TransactionType = 'debt' | 'payment'
-export type AppTab = 'home' | 'customers' | 'products' | 'collections' | 'portal' | 'settings'
+export type CurrencyCode = 'YER' | 'SAR' | 'USD'
+export type DebtorRatingColor = 'green' | 'yellow' | 'red'
+export type DateFilterMode = 'all' | 'today' | 'week' | 'month' | 'custom'
+export type AppTab = 'home' | 'customers' | 'products' | 'suppliers' | 'blocked' | 'report' | 'collections' | 'portal' | 'settings'
 
 export interface Shop {
   id: string
@@ -10,6 +13,7 @@ export interface Shop {
   phone: string
   type: ShopType
   customType?: string
+  currency?: CurrencyCode
   ownerId?: string
   createdAt: string
   updatedAt: string
@@ -24,6 +28,8 @@ export interface Customer {
   cycle: CycleFrequency
   openingBalance: number
   cycleStartedAt?: string
+  blocked?: boolean
+  blockedAt?: string
   createdAt: string
   updatedAt: string
 }
@@ -34,8 +40,10 @@ export interface Product {
   name: string
   category: string
   price: number
+  costPrice?: number
   unit: string
   stock?: number
+  expiryDate?: string
   barcode?: string
   active: boolean
   updatedAt: string
@@ -48,6 +56,7 @@ export interface TransactionItem {
   productName: string
   qty: number
   unitPriceAtTime: number
+  costPriceAtTime?: number
   total: number
 }
 
@@ -76,12 +85,46 @@ export interface ArchiveCycle {
   closedAt: string
 }
 
+export interface Supplier {
+  id: string
+  shopId: string
+  name: string
+  phone?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SupplierTransaction {
+  id: string
+  shopId: string
+  supplierId: string
+  type: 'debt' | 'payment'
+  amount: number
+  itemsDescription?: string
+  note?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CashSale {
+  id: string
+  shopId: string
+  items: TransactionItem[]
+  amount: number
+  note?: string
+  createdAt: string
+  updatedAt: string
+}
+
 export interface ShopData {
   shop: Shop
   customers: Customer[]
   products: Product[]
   transactions: Transaction[]
   archives: ArchiveCycle[]
+  suppliers?: Supplier[]
+  supplierTransactions?: SupplierTransaction[]
+  cashSales?: CashSale[]
 }
 
 export interface VoiceParseResult {

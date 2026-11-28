@@ -9,7 +9,8 @@ const localDate = (value = new Date()) => {
   return `${year}-${month}-${day}`
 }
 
-const dateAtLocalNoon = (value: string) => {
+const timestampForDateInput = (value: string) => {
+  if (value === localDate()) return new Date().toISOString()
   const [year, month, day] = value.split('-').map(Number)
   return new Date(year, month - 1, day, 12).toISOString()
 }
@@ -29,7 +30,7 @@ export const PartialPaymentModal = ({ customer, invoice, remaining, onSave, onCl
   const submit = (event: React.FormEvent) => {
     event.preventDefault()
     const paid = Number(amount)
-    if (!Number.isInteger(paid) || paid <= 0 || paid > remaining) {
+    if (!Number.isFinite(paid) || paid <= 0 || paid > remaining + 0.0001) {
       setError(`أدخل مبلغاً أكبر من صفر ولا يتجاوز ${money(remaining)}.`)
       return
     }
@@ -37,7 +38,8 @@ export const PartialPaymentModal = ({ customer, invoice, remaining, onSave, onCl
       setError('اختر تاريخ السداد.')
       return
     }
-    onSave({ invoiceId: invoice.id, amount: paid, createdAt: dateAtLocalNoon(date), note: note.trim() || undefined })
+    const clamped = Math.min(paid, remaining)
+    onSave({ invoiceId: invoice.id, amount: clamped, createdAt: timestampForDateInput(date), note: note.trim() || undefined })
     onClose()
   }
 
@@ -45,11 +47,12 @@ export const PartialPaymentModal = ({ customer, invoice, remaining, onSave, onCl
     <form className="form-stack" onSubmit={submit}>
       <div className="payment-invoice-summary">
         <strong>{customer.name}</strong>
+        {customer.phone && <span dir="ltr">{customer.phone}</span>}
         <span>إجمالي الفاتورة: {money(invoice.amount)}</span>
         <span>المسدّد: {money(invoice.amount - remaining)}</span>
         <b>المتبقي: {money(remaining)}</b>
       </div>
-      <Field label="مبلغ السداد"><input required type="number" min="1" step="1" inputMode="numeric" value={amount} onChange={event => setAmount(event.target.value)} placeholder="أدخل المبلغ" /></Field>
+      <Field label="مبلغ السداد"><input required autoFocus type="number" min="0.01" step="any" inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} placeholder="أدخل المبلغ" /></Field>
       <Field label="تاريخ السداد"><input required type="date" value={date} onChange={event => setDate(event.target.value)} /></Field>
       <Field label="ملاحظة (اختياري)"><input value={note} onChange={event => setNote(event.target.value)} placeholder="مثال: سداد نقدي" /></Field>
       {error && <div className="inline-alert" role="alert">{error}</div>}

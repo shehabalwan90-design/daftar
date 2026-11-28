@@ -1,7 +1,39 @@
-import type { ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 import { X } from 'lucide-react'
+import type { CurrencyCode, DebtorRatingColor } from '../types/ledger.types'
+import { formatMoney } from '../services/ledger/currency'
 
-export const money = (amount: number) => `${Math.round(amount).toLocaleString('ar-YE')} ريال`
+export const DebtorRatingBadge = ({ color, label }: { color: DebtorRatingColor; label: string }) => (
+  <span className={`debtor-rating-badge ${color}`} title={label}>
+    <span className="rating-circle" aria-hidden="true" />
+    <span>{label}</span>
+  </span>
+)
+
+let activeCurrency: CurrencyCode = 'YER'
+
+export const setGlobalCurrency = (currency: CurrencyCode) => {
+  activeCurrency = currency
+}
+
+export const getGlobalCurrency = (): CurrencyCode => activeCurrency
+
+const CurrencyContext = createContext<CurrencyCode>('YER')
+
+export const CurrencyProvider = ({ currency = 'YER', children }: { currency?: CurrencyCode; children: ReactNode }) => {
+  activeCurrency = currency
+  return <CurrencyContext.Provider value={currency}>{children}</CurrencyContext.Provider>
+}
+
+export const useCurrency = () => useContext(CurrencyContext)
+
+export const money = (amount: number, currency?: CurrencyCode) =>
+  formatMoney(amount, currency ?? activeCurrency)
+
+export const useMoney = () => {
+  const currency = useCurrency()
+  return (amount: number) => formatMoney(amount, currency)
+}
 
 export const Modal = ({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) => (
   <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
