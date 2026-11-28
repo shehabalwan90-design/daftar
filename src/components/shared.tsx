@@ -50,3 +50,37 @@ export const Modal = ({ title, onClose, children, wide = false }: { title: strin
 export const Field = ({ label, children }: { label: string; children: ReactNode }) => (
   <label className="field"><span>{label}</span>{children}</label>
 )
+
+export const ConfirmModal = ({
+  title = 'هل أنت متأكد؟',
+  message,
+  confirmLabel = 'نعم، متأكد',
+  cancelLabel = 'إلغاء',
+  danger = false,
+  onConfirm,
+  onClose,
+}: {
+  title?: string
+  message: string
+  confirmLabel?: string
+  cancelLabel?: string
+  danger?: boolean
+  onConfirm: () => void | Promise<void>
+  onClose: () => void
+}) => (
+  <Modal title={title} onClose={onClose}>
+    <div className="form-stack">
+      <p className="confirm-modal-message">{message}</p>
+      <div className="modal-actions">
+        <button type="button" className="button button-quiet" onClick={onClose}>{cancelLabel}</button>
+        <button
+          type="button"
+          className={`button ${danger ? 'button-danger' : 'button-primary'}`}
+          onClick={() => { void onConfirm(); onClose() }}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    </div>
+  </Modal>
+)

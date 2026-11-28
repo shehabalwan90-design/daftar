@@ -103,13 +103,37 @@ export const TransactionModal = ({ customers, products, initialCustomerId, initi
     event.preventDefault()
     if (!date) { setError('اختر التاريخ.'); return }
 
+    // Auto-add any typed item if the user filled item fields and clicked Save directly without pressing "إضافة صنف"
+    let effectiveItems = items
+    const pendingName = itemName.trim()
+    const pendingQty = Number(qty)
+    const pendingPrice = Number(unitPrice)
+    if (isItemsMode && pendingName) {
+      if (!Number.isFinite(pendingQty) || pendingQty <= 0 || unitPrice.trim() === '' || !Number.isFinite(pendingPrice) || pendingPrice < 0) {
+        setError('أدخل اسم الصنف والكمية وسعر الوحدة بشكل صحيح.')
+        return
+      }
+      const matchedProd = activeProducts.find(item => item.name.trim().toLocaleLowerCase() === pendingName.toLocaleLowerCase())
+      effectiveItems = [
+        ...items,
+        {
+          productId: matchedProd?.id,
+          productName: pendingName,
+          qty: pendingQty,
+          unitPriceAtTime: pendingPrice,
+          costPriceAtTime: matchedProd?.costPrice,
+          total: pendingPrice * pendingQty,
+        },
+      ]
+    }
+    const effectiveTotal = effectiveItems.reduce((sum, item) => sum + item.total, 0)
+
     if (mode === 'cash') {
-      if (!items.length) { setError('أضف صنفاً واحداً على الأقل لتسجيل البيع الكاش.'); return }
-      const cashAmount = total
-      if (!Number.isFinite(cashAmount) || cashAmount <= 0) { setError('يجب أن يكون الإجمالي أكبر من صفر.'); return }
+      if (!effectiveItems.length) { setError('أضف صنفاً واحداً على الأقل لتسجيل البيع الكاش.'); return }
+      if (!Number.isFinite(effectiveTotal) || effectiveTotal <= 0) { setError('يجب أن يكون الإجمالي أكبر من صفر.'); return }
       onSaveCashSale?.({
-        items,
-        amount: cashAmount,
+        items: effectiveItems,
+        amount: effectiveTotal,
         note: note.trim() || undefined,
         createdAt: timestampForDateInput(date),
       })
@@ -117,7 +141,7 @@ export const TransactionModal = ({ customers, products, initialCustomerId, initi
       return
     }
 
-    const finalAmount = mode === 'payment' ? Number(amount) : items.length ? total : Number(amount)
+    const finalAmount = mode === 'payment' ? Number(amount) : effectiveItems.length ? effectiveTotal : Number(amount)
     if (mode === 'payment' && !selectedCustomer) { setError('اختر زبوناً مسجلاً لتسجيل السداد.'); return }
     if (mode === 'debt' && !selectedCustomer && !isValidCustomerName(customerName)) {
       setError('أدخل اسم الزبون الكامل (اسم واحد إلى أربعة أسماء).')
@@ -127,7 +151,7 @@ export const TransactionModal = ({ customers, products, initialCustomerId, initi
       setError('الزبون محظور من الدين. أكّد الموافقة أولاً إذا كنت متأكداً من تسجيل الدين.')
       return
     }
-    if (mode === 'debt' && !items.length && !initialTransaction) { setError('أضف صنفاً واحداً على الأقل لتسجيل فاتورة مفصلة.'); return }
+    if (mode === 'debt' && !effectiveItems.length && !initialTransaction) { setError('أضف صنفاً واحداً على الأقل لتسجيل فاتورة مفصلة.'); return }
     if (!Number.isFinite(finalAmount) || finalAmount <= 0) { setError('يجب أن يكون إجمالي الحركة أكبر من صفر.'); return }
 
     onSave({
@@ -135,7 +159,7 @@ export const TransactionModal = ({ customers, products, initialCustomerId, initi
       customerId: selectedCustomer?.id,
       customerName: selectedCustomer?.name ?? customerName.trim(),
       type: mode,
-      items: mode === 'debt' ? items : [],
+      items: mode === 'debt' ? effectiveItems : [],
       amount: finalAmount,
       note: note.trim() || undefined,
       createdAt: initialTransaction ? initialTransaction.createdAt : timestampForDateInput(date),

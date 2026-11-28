@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react'
-import { BadgeCheck, Cloud, Coins, Database, Download, LockKeyhole, Plus, Store, Upload, WifiOff } from 'lucide-react'
+import { BadgeCheck, Cloud, Coins, Database, Download, LockKeyhole, Plus, Store, Trash2, Upload, WifiOff } from 'lucide-react'
 import type { CurrencyCode, Shop, ShopType } from '../../types/ledger.types'
 import { isCloudConfigured } from '../../services/storage/supabaseClient'
 import { arabicErrorMessage } from '../../services/storage/errorMessages'
 import { currencies } from '../../services/ledger/currency'
+import { parseBackupFile } from '../../services/storage/backupService'
 import { ShopSetupView } from '../shops/ShopSetupView'
-import { Field } from '../shared'
+import { ConfirmModal, Field } from '../shared'
 
 export const SettingsView = ({
   shop,
@@ -18,6 +19,7 @@ export const SettingsView = ({
   onChangeCurrency,
   onDownloadBackup,
   onRestoreBackup,
+  onResetDemoData,
   onSignIn,
   onVerifyOtp,
   onSignOut,
@@ -33,6 +35,7 @@ export const SettingsView = ({
   onChangeCurrency: (currency: CurrencyCode) => void
   onDownloadBackup: () => string
   onRestoreBackup: (rawText: string) => Promise<{ customersCount: number; transactionsCount: number }>
+  onResetDemoData: () => Promise<void>
   onSignIn: (phone: string, password: string) => Promise<void>
   onVerifyOtp: (phone: string, token: string) => Promise<void>
   onSignOut: () => Promise<void>
@@ -46,6 +49,8 @@ export const SettingsView = ({
   const [backupError, setBackupError] = useState('')
   const [busy, setBusy] = useState(false)
   const [restoring, setRestoring] = useState(false)
+  const [pendingRestore, setPendingRestore] = useState<{ rawText: string; customersCount: number; transactionsCount: number } | null>(null)
+  const [confirmReset, setConfirmReset] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const activeCurrency = shop.currency ?? 'YER'
   const statusText = syncState === 'synced' ? 'متصل ومتزامن' : syncState === 'offline' ? 'تعمل دون إنترنت' : syncState === 'error' ? 'تعذّرت المزامنة' : 'حفظ محلي على هذا الجهاز'
@@ -62,16 +67,32 @@ export const SettingsView = ({
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    setRestoring(true)
     setBackupError('')
     try {
       const text = await file.text()
-      const stats = await onRestoreBackup(text)
+      const preview = parseBackupFile(text, shop)
+      setPendingRestore({
+        rawText: text,
+        customersCount: preview.customers.length,
+        transactionsCount: preview.transactions.length,
+      })
+    } catch (issue) {
+      setBackupError(issue instanceof Error ? issue.message : 'تعذّرت قراءة ملف النسخة الاحتياطية')
+    }
+  }
+
+  const confirmRestore = async () => {
+    if (!pendingRestore) return
+    setRestoring(true)
+    setBackupError('')
+    try {
+      const stats = await onRestoreBackup(pendingRestore.rawText)
       onToast(`تمت استعادة النسخة الاحتياطية (${stats.customersCount} زبون، ${stats.transactionsCount} عملية)`)
     } catch (issue) {
       setBackupError(issue instanceof Error ? issue.message : 'تعذّرت استعادة النسخة الاحتياطية')
     } finally {
       setRestoring(false)
+      setPendingRestore(null)
     }
   }
 
@@ -103,7 +124,7 @@ export const SettingsView = ({
 
     <section className="content-card settings-card">
       <div className="section-heading inside">
-        <div><h2>النسخ الاحتياطي واستعادة البيانات</h2><p>احفظ نسخة من جميع الديون والزبائن والمنتجات على جهازك أو استعدها في أي وقت</p></div>
+        <div><h2>النسخ الاحتياطي وإدارة البيانات</h2><p>احفظ نسخة من جميع الديون والزبائن والمنتجات، أو ابدأ دفتراً نظيفاً خالياً من البيانات التجريبية</p></div>
       </div>
       <div className="backup-actions">
         <button
@@ -123,6 +144,13 @@ export const SettingsView = ({
           onClick={() => fileInputRef.current?.click()}
         >
           <Upload size={17} /> {restoring ? 'جارٍ الاستعادة...' : 'استعادة نسخة احتياطية'}
+        </button>
+        <button
+          type="button"
+          className="button button-danger-outline"
+          onClick={() => setConfirmReset(true)}
+        >
+          <Trash2 size={17} /> بدء دفتر نظيف — مسح البيانات التجريبية
         </button>
         <input
           ref={fileInputRef}
@@ -153,6 +181,31 @@ export const SettingsView = ({
           : <form className="form-stack auth-form" onSubmit={event => { event.preventDefault(); void runAuth(() => onSignIn(authPhone, password), 'تم تسجيل الدخول') }}><div className="form-row"><Field label="رقم الهاتف"><input required type="tel" dir="ltr" value={authPhone} onChange={event => setAuthPhone(event.target.value)} placeholder="9677..." /></Field><Field label="كلمة المرور"><input required type="password" dir="ltr" value={password} onChange={event => setPassword(event.target.value)} placeholder="كلمة مرور الحساب" /></Field></div><button className="button button-primary" disabled={busy}>{busy ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول'}</button></form>}
       {authError && <div className="inline-alert auth-error">{authError}</div>}
     </section>}
+
     {showSetup && <ShopSetupView onCreate={async input => { const cloudEnabled = await onCreate(input); onToast(cloudEnabled ? 'تم إنشاء المحل. تحقق من رقم الهاتف إذا طُلب ذلك' : 'تم إنشاء المحل على هذا الجهاز، أضف منتجاتك وحدد أسعارها'); return true }} onClose={() => setShowSetup(false)} />}
+
+    {pendingRestore && (
+      <ConfirmModal
+        title="هل أنت متأكد من استعادة النسخة؟"
+        message={`سيتم استبدال بيانات المحل الحالية ببيانات ملف النسخة الاحتياطية (${pendingRestore.customersCount} زبون، ${pendingRestore.transactionsCount} عملية).`}
+        confirmLabel="نعم، استعد النسخة"
+        onConfirm={confirmRestore}
+        onClose={() => setPendingRestore(null)}
+      />
+    )}
+
+    {confirmReset && (
+      <ConfirmModal
+        title="هل أنت متأكد من مسح البيانات؟"
+        message={`سيتم مسح جميع الزبائن والديون والمنتجات والموردين في «${shop.name}» لبدء دفتر نظيف من الصفر.`}
+        confirmLabel="نعم، ابدأ دفتراً نظيفاً"
+        danger
+        onConfirm={async () => {
+          await onResetDemoData()
+          onToast('تم مسح البيانات التجريبية وبدء دفتر نظيف')
+        }}
+        onClose={() => setConfirmReset(false)}
+      />
+    )}
   </div>
 }

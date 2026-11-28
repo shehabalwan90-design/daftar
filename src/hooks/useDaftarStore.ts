@@ -506,6 +506,23 @@ export const useDaftarStore = () => {
     }))
   }, [data.shop.id, updateData])
 
+  const resetShopToEmpty = useCallback(async () => {
+    const now = new Date().toISOString()
+    const cleanData: ShopData = {
+      shop: { ...data.shop, updatedAt: now },
+      customers: [],
+      products: [],
+      transactions: [],
+      archives: [],
+      suppliers: [],
+      supplierTransactions: [],
+      cashSales: [],
+    }
+    await localStorageRepo.replaceShopData(cleanData)
+    localStorage.removeItem(`daftar-ai-action-history:${data.shop.id}`)
+    setData(cleanData)
+  }, [data.shop])
+
   const totals = useMemo(() => data.customers.reduce((sum, customer) => {
     const own = data.transactions.filter(item => item.customerId === customer.id && (!customer.cycleStartedAt || item.createdAt > customer.cycleStartedAt))
     const debt = customer.openingBalance + own.filter(item => item.type === 'debt').reduce((value, item) => value + item.amount, 0)
@@ -547,5 +564,6 @@ export const useDaftarStore = () => {
     addSupplierDebt,
     paySupplier,
     closeCustomerCycle,
+    resetShopToEmpty,
   }
 }

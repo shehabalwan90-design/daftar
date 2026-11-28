@@ -4,7 +4,7 @@ import type { ArchiveCycle, Customer, DateFilterMode, Transaction } from '../../
 import { filterTransactionsByDate, getDebtorRating, invoiceBalances } from '../../services/ledger/ledgerEngine'
 import { PartialPaymentModal } from './PartialPaymentModal'
 import { InvoicePdfModal } from './InvoicePdfModal'
-import { DebtorRatingBadge, useMoney } from '../shared'
+import { ConfirmModal, DebtorRatingBadge, useMoney } from '../shared'
 
 const dateFilterOptions: Array<{ id: DateFilterMode; label: string }> = [
   { id: 'all', label: 'الكل' },
@@ -31,6 +31,7 @@ export const CustomerDetailView = ({ customer, shopName, transactions, archives,
   const fmt = useMoney()
   const [partialPayment, setPartialPayment] = useState<{ invoice: Transaction; remaining: number } | null>(null)
   const [pdfSummary, setPdfSummary] = useState<ReturnType<typeof invoiceBalances>[number] | null>(null)
+  const [confirmAction, setConfirmAction] = useState<'close_cycle' | 'pay_all' | null>(null)
   const [dateFilter, setDateFilter] = useState<DateFilterMode>('all')
   const [customDate, setCustomDate] = useState('')
   const ratio = customer.creditLimit ? balance.remaining / customer.creditLimit : 0
@@ -61,7 +62,7 @@ export const CustomerDetailView = ({ customer, shopName, transactions, archives,
         <button className={`button ${customer.blocked ? 'button-outline' : 'button-dark'}`} onClick={() => onToggleBlocked(!customer.blocked)}>
           {customer.blocked ? <><ShieldCheck size={16} /> فك الحظر</> : <><Ban size={16} /> لا تدينه</>}
         </button>
-        <button className="button button-quiet" onClick={onCloseCycle}>إغلاق الدورة</button>
+        <button className="button button-quiet" onClick={() => setConfirmAction('close_cycle')}>إغلاق الدورة</button>
         <button className="button button-primary" onClick={() => onNewTransaction('debt')}><Plus size={17} /> تسجيل دين</button>
       </div>
     </section>
@@ -79,7 +80,7 @@ export const CustomerDetailView = ({ customer, shopName, transactions, archives,
         <div><h3>فواتير الزبون</h3><p>كل فاتورة مع أصنافها، تاريخها، وإجماليها</p></div>
         <div className="heading-actions">
           <button className="button button-outline" onClick={() => onNewTransaction('payment')}><ArrowDownLeft size={17} /> تسجيل سداد</button>
-          {balance.remaining > 0 && <button className="button button-primary" onClick={onPayAll}>سداد كامل الحساب</button>}
+          {balance.remaining > 0 && <button className="button button-primary" onClick={() => setConfirmAction('pay_all')}>سداد كامل الحساب</button>}
         </div>
       </div>
 
@@ -125,5 +126,23 @@ export const CustomerDetailView = ({ customer, shopName, transactions, archives,
     {archives.length > 0 && <section className="archive-note"><FileClock size={18} /><span>تم إغلاق {archives.length.toLocaleString('ar-YE')} دورة حساب سابقة، وآخر رصيد مرحّل {fmt(archives[0].remaining)}.</span></section>}
     {partialPayment && <PartialPaymentModal customer={customer} invoice={partialPayment.invoice} remaining={partialPayment.remaining} onSave={input => onPayInvoice(input.invoiceId, input.amount, input.createdAt, input.note)} onClose={() => setPartialPayment(null)} />}
     {pdfSummary && <InvoicePdfModal customer={customer} shopName={shopName} summary={pdfSummary} onClose={() => setPdfSummary(null)} />}
+    {confirmAction === 'close_cycle' && (
+      <ConfirmModal
+        title="هل أنت متأكد من إغلاق الدورة؟"
+        message={`سيتم إغلاق دورة حساب «${customer.name}» وأرشفة الفواتير الحالية وترحيل المتبقي (${fmt(balance.remaining)}) كرصيد افتتاحي.`}
+        confirmLabel="نعم، أغلق الدورة"
+        onConfirm={onCloseCycle}
+        onClose={() => setConfirmAction(null)}
+      />
+    )}
+    {confirmAction === 'pay_all' && (
+      <ConfirmModal
+        title="هل أنت متأكد من سداد كامل الحساب؟"
+        message={`سيتم تسجيل سداد كامل الحساب المتبقي على «${customer.name}» بمبلغ ${fmt(balance.remaining)}.`}
+        confirmLabel="نعم، سجّل السداد الكامل"
+        onConfirm={onPayAll}
+        onClose={() => setConfirmAction(null)}
+      />
+    )}
   </div>
 }
