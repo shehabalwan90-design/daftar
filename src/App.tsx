@@ -106,6 +106,8 @@ export default function App() {
         needsShopSetup={store.needsShopSetup}
         account={store.account}
         isOnline={store.isOnline}
+        initialGoogleConfigError={store.authGoogleConfigError}
+        onClearGoogleConfigError={store.clearAuthGoogleConfigError}
         onSignInPhone={store.signInWithPhone}
         onSignUpPhone={store.signUpWithPhone}
         onSignInGoogle={store.signInWithGoogle}

@@ -34,12 +34,15 @@ import { currencies } from '../../services/ledger/currency'
 import { parseBackupFile, type ParsedBackupPreview } from '../../services/storage/backupService'
 import { isCloudConfigured } from '../../services/storage/supabaseClient'
 import {
+  asGoogleClientConfigError,
   formatFileSize,
-  getGoogleClientId,
-  saveGoogleClientId,
+  GoogleClientConfigError,
+  readDriveSyncSkipped,
+  writeDriveSyncSkipped,
   type DriveBackupEntry,
 } from '../../services/drive/googleDriveService'
 import { shopTypes } from '../../constants/shopTypes'
+import { GoogleClientConfigModal } from '../drive/GoogleClientConfigModal'
 import { ShopSetupView } from '../shops/ShopSetupView'
 import { BackupRestoreChoiceModal, ConfirmModal, Field, Modal } from '../shared'
 
@@ -129,8 +132,12 @@ export const SettingsView = ({
   const [driveError, setDriveError] = useState('')
   const [driveBusy, setDriveBusy] = useState(false)
   const [driveBackupsModal, setDriveBackupsModal] = useState<DriveBackupEntry[] | null>(null)
-  const [showClientIdModal, setShowClientIdModal] = useState(false)
-  const [clientIdInput, setClientIdInput] = useState(() => getGoogleClientId())
+  const [googleConfigPrompt, setGoogleConfigPrompt] = useState<{ open: boolean; error: GoogleClientConfigError | null } | null>(null)
+  const [driveSkipped, setDriveSkipped] = useState(() => readDriveSyncSkipped(shop.id))
+
+  useEffect(() => {
+    setDriveSkipped(driveState.linked ? false : readDriveSyncSkipped(shop.id))
+  }, [shop.id, driveState.linked])
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const activeCurrency = shop.currency ?? 'YER'
@@ -188,18 +195,26 @@ export const SettingsView = ({
     }
   }
 
-  const handleConnectDrive = async () => {
+  const connectDriveOrThrow = async () => {
     setDriveError('')
-    if (!getGoogleClientId()) {
-      setShowClientIdModal(true)
-      return
-    }
+    const res = await onConnectDrive()
+    writeDriveSyncSkipped(shop.id, false)
+    setDriveSkipped(false)
+    onToast(`تم ربط Google Drive (${res.email ?? 'بنجاح'})`)
+  }
+
+  const handleConnectDrive = async () => {
     setDriveBusy(true)
     try {
-      const res = await onConnectDrive()
-      onToast(`تم ربط Google Drive (${res.email ?? 'بنجاح'})`)
+      await connectDriveOrThrow()
     } catch (issue) {
-      setDriveError(issue instanceof Error ? issue.message : 'تعذّر ربط حساب قوقل')
+      const configErr = asGoogleClientConfigError(issue)
+      if (configErr) {
+        setDriveError('')
+        setGoogleConfigPrompt({ open: true, error: configErr })
+      } else {
+        setDriveError(issue instanceof Error ? issue.message : 'تعذّر ربط حساب قوقل')
+      }
     } finally {
       setDriveBusy(false)
     }
@@ -455,7 +470,7 @@ export const SettingsView = ({
               <button
                 type="button"
                 className="button button-quiet"
-                onClick={() => setShowClientIdModal(true)}
+                onClick={() => setGoogleConfigPrompt({ open: true, error: null })}
               >
                 <KeyRound size={15} /> إعداد Client ID
               </button>
@@ -466,6 +481,12 @@ export const SettingsView = ({
             <p className="confirm-modal-message">
               اربط حساب قوقل بصلاحية <code>drive.file</code> فقط، ثم اختر بنفسك مجلد المزامنة من قائمة مجلدات Drive (أو أنشئ مجلداً بالاسم الذي يناسبك).
             </p>
+            {driveSkipped && (
+              <div className="drive-skipped-note" role="status">
+                <WifiOff size={15} />
+                <span>تم تخطي المزامنة مؤقتاً — التطبيق يعمل محلياً بالكامل ويمكنك ربط حساب قوقل في أي وقت.</span>
+              </div>
+            )}
             <div className="backup-actions">
               <button
                 type="button"
@@ -478,7 +499,7 @@ export const SettingsView = ({
               <button
                 type="button"
                 className="button button-quiet"
-                onClick={() => setShowClientIdModal(true)}
+                onClick={() => setGoogleConfigPrompt({ open: true, error: null })}
               >
                 <KeyRound size={15} /> إعداد Google Client ID
               </button>
@@ -656,36 +677,19 @@ export const SettingsView = ({
         </Modal>
       )}
 
-      {showClientIdModal && (
-        <Modal title="إعداد Google OAuth Client ID" onClose={() => setShowClientIdModal(false)}>
-          <div className="form-stack">
-            <p className="confirm-modal-message">
-              أدخل Google Web OAuth Client ID (نطاق الصلاحية المستخدم: <code>https://www.googleapis.com/auth/drive.file</code> فقط).
-            </p>
-            <Field label="Google Client ID">
-              <input
-                dir="ltr"
-                value={clientIdInput}
-                onChange={e => setClientIdInput(e.target.value)}
-                placeholder="123456789-xxxx.apps.googleusercontent.com"
-              />
-            </Field>
-            <div className="modal-actions">
-              <button type="button" className="button button-quiet" onClick={() => setShowClientIdModal(false)}>إلغاء</button>
-              <button
-                type="button"
-                className="button button-primary"
-                onClick={() => {
-                  saveGoogleClientId(clientIdInput)
-                  setShowClientIdModal(false)
-                  onToast('تم حفظ Google Client ID')
-                }}
-              >
-                حفظ
-              </button>
-            </div>
-          </div>
-        </Modal>
+      {googleConfigPrompt?.open && (
+        <GoogleClientConfigModal
+          initialError={googleConfigPrompt.error}
+          onRetry={connectDriveOrThrow}
+          onSkipWithoutSync={() => {
+            writeDriveSyncSkipped(shop.id, true)
+            setDriveSkipped(true)
+            setDriveError('')
+            setGoogleConfigPrompt(null)
+            onToast('تم تخطي المزامنة الآن — يمكنك العمل محلياً والربط لاحقاً من الإعدادات.')
+          }}
+          onClose={() => setGoogleConfigPrompt(null)}
+        />
       )}
 
       {confirmReset && (

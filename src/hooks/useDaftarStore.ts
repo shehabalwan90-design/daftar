@@ -25,12 +25,14 @@ import {
 } from '../services/storage/backupService'
 import {
   connectGoogleDriveAccount,
+  consumeGoogleOAuthErrorFromUrl,
   createDriveFolder,
   disconnectGoogleDriveAccount,
   downloadDriveFileText,
   DriveFolderMissingError,
   DriveFolderNotSelectedError,
   DriveTokenExpiredError,
+  GoogleClientConfigError,
   listDriveBackups,
   listDriveFolders,
   readDriveLinkState,
@@ -106,6 +108,7 @@ export const useDaftarStore = () => {
   const [syncState, setSyncState] = useState<'local' | 'synced' | 'offline' | 'error'>('local')
   const [errorMessage, setErrorMessage] = useState('')
   const [startupError, setStartupError] = useState('')
+  const [authGoogleConfigError, setAuthGoogleConfigError] = useState<GoogleClientConfigError | null>(null)
   const [isOnline, setIsOnline] = useState(() => navigator.onLine)
 
   // Google Drive per-shop state & auto-sync queue
@@ -172,6 +175,10 @@ export const useDaftarStore = () => {
     let active = true
     const init = async () => {
       try {
+        const oauthUrlError = consumeGoogleOAuthErrorFromUrl()
+        if (oauthUrlError && active) {
+          setAuthGoogleConfigError(oauthUrlError)
+        }
         if (supabase) {
           const { data: sessionData, error } = await supabase.auth.getSession()
           if (error) throw error
@@ -1809,6 +1816,8 @@ export const useDaftarStore = () => {
     ready,
     needsShopSetup,
     startupError,
+    authGoogleConfigError,
+    clearAuthGoogleConfigError: () => setAuthGoogleConfigError(null),
     syncState,
     topSyncBadge,
     isOnline,

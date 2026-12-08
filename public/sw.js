@@ -1,4 +1,4 @@
-const CACHE_NAME = 'daftar-v2-shell-v3'
+const CACHE_NAME = 'daftar-v2-shell-v4'
 const CACHE_PREFIX = 'daftar-v2-shell-'
 
 self.addEventListener('install', event => {

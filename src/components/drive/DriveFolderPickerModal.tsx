@@ -2,13 +2,16 @@ import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, ArrowRight, CheckCircle2, Folder, FolderPlus, RefreshCw } from 'lucide-react'
 import type { GoogleDriveLinkState } from '../../types/ledger.types'
 import {
+  asGoogleClientConfigError,
   DriveFolderMissingError,
   formatFileSize,
+  GoogleClientConfigError,
   listDriveFolders,
   listDriveImportFilesInFolder,
   type DriveFolderEntry,
   type DriveImportFileEntry,
 } from '../../services/drive/googleDriveService'
+import { GoogleClientConfigModal } from './GoogleClientConfigModal'
 import { Field, Modal } from '../shared'
 
 export const DriveFolderPickerModal = ({
@@ -38,6 +41,7 @@ export const DriveFolderPickerModal = ({
   const [error, setError] = useState('')
   const [newFolderName, setNewFolderName] = useState('')
   const [showCreateForm, setShowCreateForm] = useState(false)
+  const [googleConfigError, setGoogleConfigError] = useState<GoogleClientConfigError | null>(null)
 
   const loadFolders = useCallback(async () => {
     setLoading(true)
@@ -78,15 +82,25 @@ export const DriveFolderPickerModal = ({
     }
   }
 
+  const requestFullAccessOrThrow = async () => {
+    if (!onRequestFullDriveAccess) return
+    await onRequestFullDriveAccess()
+    await loadFolders()
+  }
+
   const handleFullAccess = async () => {
     if (!onRequestFullDriveAccess) return
     setBusy(true)
     setError('')
     try {
-      await onRequestFullDriveAccess()
-      await loadFolders()
+      await requestFullAccessOrThrow()
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'تعذّر جلب المجلدات القديمة.')
+      const configErr = asGoogleClientConfigError(issue)
+      if (configErr) {
+        setGoogleConfigError(configErr)
+      } else {
+        setError(issue instanceof Error ? issue.message : 'تعذّر جلب المجلدات القديمة.')
+      }
     } finally {
       setBusy(false)
     }
@@ -211,6 +225,18 @@ export const DriveFolderPickerModal = ({
           <button type="button" className="button button-quiet" onClick={onClose}>إغلاق</button>
         </div>
       </div>
+
+      {googleConfigError && (
+        <GoogleClientConfigModal
+          initialError={googleConfigError}
+          onRetry={requestFullAccessOrThrow}
+          onSkipWithoutSync={() => {
+            setGoogleConfigError(null)
+            onClose()
+          }}
+          onClose={() => setGoogleConfigError(null)}
+        />
+      )}
     </Modal>
   )
 }
@@ -339,6 +365,7 @@ export const DriveImportBrowserModal = ({
   const [missingErrorFolder, setMissingErrorFolder] = useState<{ id: string; name: string } | null>(null)
   const [newFolderName, setNewFolderName] = useState('')
   const [showCreateForm, setShowCreateForm] = useState(false)
+  const [googleConfigError, setGoogleConfigError] = useState<GoogleClientConfigError | null>(null)
 
   const loadFolders = useCallback(async (activeState = driveState) => {
     setLoading(true)
@@ -377,15 +404,25 @@ export const DriveImportBrowserModal = ({
     }
   }
 
+  const requestFullAccessOrThrow = async () => {
+    if (!onRequestFullDriveAccess) return
+    const updated = await onRequestFullDriveAccess()
+    await loadFolders(updated)
+  }
+
   const handleFullAccess = async () => {
     if (!onRequestFullDriveAccess) return
     setBusy(true)
     setError('')
     try {
-      const updated = await onRequestFullDriveAccess()
-      await loadFolders(updated)
+      await requestFullAccessOrThrow()
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'تعذّر عرض المجلدات القديمة.')
+      const configErr = asGoogleClientConfigError(issue)
+      if (configErr) {
+        setGoogleConfigError(configErr)
+      } else {
+        setError(issue instanceof Error ? issue.message : 'تعذّر عرض المجلدات القديمة.')
+      }
     } finally {
       setBusy(false)
     }
@@ -577,6 +614,18 @@ export const DriveImportBrowserModal = ({
           <button type="button" className="button button-quiet" onClick={onClose}>إغلاق</button>
         </div>
       </div>
+
+      {googleConfigError && (
+        <GoogleClientConfigModal
+          initialError={googleConfigError}
+          onRetry={requestFullAccessOrThrow}
+          onSkipWithoutSync={() => {
+            setGoogleConfigError(null)
+            onClose()
+          }}
+          onClose={() => setGoogleConfigError(null)}
+        />
+      )}
     </Modal>
   )
 }

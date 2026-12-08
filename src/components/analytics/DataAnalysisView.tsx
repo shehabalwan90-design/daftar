@@ -27,12 +27,15 @@ import {
 } from '../../services/import/importEngine'
 import { parseSpreadsheetBuffer, type ParsedTableData } from '../../services/import/spreadsheetParser'
 import {
+  asGoogleClientConfigError,
   createDriveFolder,
   downloadDriveFileBuffer,
+  GoogleClientConfigError,
   type DriveFolderEntry,
   type DriveImportFileEntry,
 } from '../../services/drive/googleDriveService'
 import { DriveImportBrowserModal } from '../drive/DriveFolderPickerModal'
+import { GoogleClientConfigModal } from '../drive/GoogleClientConfigModal'
 import { invoicePdfBlob, printDocumentElement } from '../../services/invoices/invoicePdf'
 import { useCurrency, useMoney } from '../shared'
 
@@ -71,6 +74,7 @@ export const DataAnalysisView = ({
   const [externalEntries, setExternalEntries] = useState<AnalyzerEntry[]>([])
   const [confirmedMerges, setConfirmedMerges] = useState<Record<string, boolean>>({})
   const [driveModalOpen, setDriveModalOpen] = useState(false)
+  const [googleConfigError, setGoogleConfigError] = useState<GoogleClientConfigError | null>(null)
   const [busy, setBusy] = useState(false)
   const [busyPdf, setBusyPdf] = useState(false)
   const [error, setError] = useState('')
@@ -105,16 +109,26 @@ export const DataAnalysisView = ({
     }
   }
 
+  const openDriveOrThrow = async () => {
+    setError('')
+    if (!driveState.linked || driveState.tokenExpired || !driveState.accessToken) {
+      await onConnectDrive({ skipFolderPrompt: true })
+    }
+    setDriveModalOpen(true)
+  }
+
   const handleOpenDrive = async () => {
     setBusy(true)
-    setError('')
     try {
-      if (!driveState.linked || driveState.tokenExpired || !driveState.accessToken) {
-        await onConnectDrive({ skipFolderPrompt: true })
-      }
-      setDriveModalOpen(true)
+      await openDriveOrThrow()
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'تعذّر الاتصال بـ Google Drive')
+      const configErr = asGoogleClientConfigError(issue)
+      if (configErr) {
+        setError('')
+        setGoogleConfigError(configErr)
+      } else {
+        setError(issue instanceof Error ? issue.message : 'تعذّر الاتصال بـ Google Drive')
+      }
     } finally {
       setBusy(false)
     }
@@ -524,6 +538,19 @@ export const DataAnalysisView = ({
           onCreateFolder={(name: string): Promise<DriveFolderEntry> => createDriveFolder(driveState, name)}
           onRequestFullDriveAccess={() => onConnectDrive({ fullDriveAccess: true, skipFolderPrompt: true })}
           onClose={() => setDriveModalOpen(false)}
+        />
+      )}
+
+      {googleConfigError && (
+        <GoogleClientConfigModal
+          initialError={googleConfigError}
+          onRetry={openDriveOrThrow}
+          onSkipWithoutSync={() => {
+            setGoogleConfigError(null)
+            setError('')
+            onToast('تم تخطي المزامنة السحابية — يمكنك رفع ملف محلي أو تحليل دفترك الحالي بدون مزامنة.')
+          }}
+          onClose={() => setGoogleConfigError(null)}
         />
       )}
     </div>

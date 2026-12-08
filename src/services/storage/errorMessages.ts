@@ -1,4 +1,8 @@
+import { asGoogleClientConfigError, GOOGLE_CLIENT_ID_SETUP_MESSAGE } from '../drive/googleDriveService'
+
 export const arabicErrorMessage = (error: unknown, fallback: string): string => {
+  const clientConfigErr = asGoogleClientConfigError(error)
+  if (clientConfigErr) return GOOGLE_CLIENT_ID_SETUP_MESSAGE
   if (!(error instanceof Error)) return fallback
   const message = error.message.toLowerCase()
   if (message.includes('invalid login') || message.includes('invalid credentials')) return 'رقم الجوال أو كلمة المرور غير صحيحة'

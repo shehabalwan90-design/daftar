@@ -4,7 +4,7 @@ import { generateId } from '../../utils/id'
 import { localStorageRepo } from './localStorageRepo'
 import { supabase } from './supabaseClient'
 import { arabicErrorMessage } from './errorMessages'
-import { getGoogleClientId, loadGoogleGsiScript } from '../drive/googleDriveService'
+import { asGoogleClientConfigError, requestGoogleAccessToken } from '../drive/googleDriveService'
 
 const ACTIVE_ACCOUNT_KEY = 'daftar-v2-active-account'
 
@@ -286,7 +286,7 @@ export const loginWithPhone = async (phone: string, password: string): Promise<U
   return account
 }
 
-export const loginWithGoogleAccount = async (): Promise<{ account: UserAccount; redirected?: boolean } | { needsGoogleClientId: true }> => {
+export const loginWithGoogleAccount = async (): Promise<{ account: UserAccount; redirected?: boolean }> => {
   if (supabase) {
     if (!navigator.onLine) {
       throw new Error('يلزم اتصال بالإنترنت لتسجيل الدخول بحساب قوقل.')
@@ -295,7 +295,11 @@ export const loginWithGoogleAccount = async (): Promise<{ account: UserAccount; 
       provider: 'google',
       options: { redirectTo: window.location.origin },
     })
-    if (error) throw new Error(arabicErrorMessage(error, 'تعذّر بدء تسجيل الدخول بحساب قوقل.'))
+    if (error) {
+      const clientConfigErr = asGoogleClientConfigError(error)
+      if (clientConfigErr) throw clientConfigErr
+      throw new Error(arabicErrorMessage(error, 'تعذّر بدء تسجيل الدخول بحساب قوقل.'))
+    }
     // Redirect flow started; caller shouldn't mutate local session yet
     return {
       account: {
@@ -309,37 +313,10 @@ export const loginWithGoogleAccount = async (): Promise<{ account: UserAccount; 
     }
   }
 
-  const clientId = getGoogleClientId()
-  if (!clientId) {
-    return { needsGoogleClientId: true }
-  }
-  if (!navigator.onLine) {
-    throw new Error('يلزم اتصال بالإنترنت لتسجيل الدخول بحساب قوقل لأول مرة.')
-  }
-
-  await loadGoogleGsiScript()
-  const oauth2 = window.google?.accounts?.oauth2
-  if (!oauth2) {
-    throw new Error('تعذّر تحميل مكتبة قوقل للمصادقة.')
-  }
-
-  const token = await new Promise<string>((resolve, reject) => {
-    const client = oauth2.initTokenClient({
-      client_id: clientId,
-      scope: 'openid email profile',
-      prompt: 'select_account',
-      callback: response => {
-        if (response.error || !response.access_token) {
-          reject(new Error(response.error_description || 'تم إلغاء تسجيل الدخول بحساب قوقل.'))
-          return
-        }
-        resolve(response.access_token)
-      },
-      error_callback: err => {
-        reject(new Error(err.message || 'تعذّر فتح نافذة تسجيل الدخول بحساب قوقل.'))
-      },
-    })
-    client.requestAccessToken({ prompt: 'select_account' })
+  const { accessToken: token } = await requestGoogleAccessToken({
+    scope: 'openid email profile',
+    prompt: 'select_account',
+    cancelErrorMessage: 'تم إلغاء تسجيل الدخول بحساب قوقل.',
   })
 
   const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {

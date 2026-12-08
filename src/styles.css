@@ -745,3 +745,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .drive-folder-meta small { color: #64748b; font-size: 10px; margin-top: 2px; }
 .drive-backup-row.selected-folder { border-color: #10b981; background: #ecfdf5; }
 .drive-create-folder-box { display: grid; gap: 10px; padding: 12px; border: 1px solid #cbd5e1; border-radius: 11px; background: #f8fafc; }
+.google-setup-alert { display: grid; gap: 8px; padding: 13px 14px; border: 1px solid #f59e0b; border-radius: 12px; background: #fffbeb; color: #78350f; }
+.google-setup-alert-head { display: flex; align-items: center; gap: 8px; color: #b45309; font-size: 13px; }
+.google-setup-message { margin: 0; font-size: 13px; line-height: 1.75; color: #451a03; font-weight: 600; }
+.google-setup-detail { font-size: 11px; color: #9a3412; direction: ltr; text-align: right; word-break: break-word; }
+.google-origin-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; background: #f8fafc; }
+.google-origin-box > div { min-width: 0; flex: 1; }
+.google-origin-box small, .google-origin-box strong { display: block; }
+.google-origin-box small { font-size: 11px; color: #475569; }
+.google-origin-box strong { margin-top: 2px; font-size: 12px; color: #0f172a; word-break: break-all; }
+.google-setup-steps { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; }
+.google-setup-steps span { display: inline-flex; align-items: center; gap: 6px; }
+.drive-skipped-note { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 10px; border: 1px solid #e2e8f0; background: #f8fafc; color: #475569; font-size: 11px; }

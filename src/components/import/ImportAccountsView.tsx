@@ -15,13 +15,16 @@ import type {
   Supplier,
 } from '../../types/ledger.types'
 import {
+  asGoogleClientConfigError,
   createDriveFolder,
   downloadDriveFileBuffer,
   DriveTokenExpiredError,
+  GoogleClientConfigError,
   type DriveFolderEntry,
   type DriveImportFileEntry,
 } from '../../services/drive/googleDriveService'
 import { DriveImportBrowserModal } from '../drive/DriveFolderPickerModal'
+import { GoogleClientConfigModal } from '../drive/GoogleClientConfigModal'
 import { parseSpreadsheetBuffer, type ParsedTableData } from '../../services/import/spreadsheetParser'
 import {
   buildImportedRows,
@@ -76,6 +79,7 @@ export const ImportAccountsView = ({
   const [resultReport, setResultReport] = useState<ImportExecutionResult | null>(null)
 
   const [driveModalOpen, setDriveModalOpen] = useState(false)
+  const [googleConfigError, setGoogleConfigError] = useState<GoogleClientConfigError | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -108,16 +112,24 @@ export const ImportAccountsView = ({
     }
   }
 
-  const handleOpenDrivePicker = async () => {
+  const openDrivePickerOrThrow = async () => {
     setError('')
+    if (!driveState.linked || driveState.tokenExpired || !driveState.accessToken) {
+      await onConnectDrive({ skipFolderPrompt: true })
+    }
+    setDriveModalOpen(true)
+  }
+
+  const handleOpenDrivePicker = async () => {
     setBusy(true)
     try {
-      if (!driveState.linked || driveState.tokenExpired || !driveState.accessToken) {
-        await onConnectDrive({ skipFolderPrompt: true })
-      }
-      setDriveModalOpen(true)
+      await openDrivePickerOrThrow()
     } catch (issue) {
-      if (issue instanceof DriveTokenExpiredError) {
+      const configErr = asGoogleClientConfigError(issue)
+      if (configErr) {
+        setError('')
+        setGoogleConfigError(configErr)
+      } else if (issue instanceof DriveTokenExpiredError) {
         setError('انتهت صلاحية ربط Google Drive، اضغط «اختر من Google Drive» لإعادة الربط.')
       } else {
         setError(issue instanceof Error ? issue.message : 'تعذّر الاتصال بـ Google Drive')
@@ -523,6 +535,19 @@ export const ImportAccountsView = ({
           onCreateFolder={(name: string): Promise<DriveFolderEntry> => createDriveFolder(driveState, name)}
           onRequestFullDriveAccess={() => onConnectDrive({ fullDriveAccess: true, skipFolderPrompt: true })}
           onClose={() => setDriveModalOpen(false)}
+        />
+      )}
+
+      {googleConfigError && (
+        <GoogleClientConfigModal
+          initialError={googleConfigError}
+          onRetry={openDrivePickerOrThrow}
+          onSkipWithoutSync={() => {
+            setGoogleConfigError(null)
+            setError('')
+            onToast('تم تخطي المزامنة السحابية — يمكنك استيراد ملف Excel أو CSV أو JSON من جهازك مباشرة.')
+          }}
+          onClose={() => setGoogleConfigError(null)}
         />
       )}
     </div>

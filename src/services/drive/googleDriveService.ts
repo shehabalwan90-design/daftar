@@ -4,7 +4,30 @@ import { buildBackupPayload, formatBackupTimestampFileName } from '../storage/ba
 const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 const GOOGLE_DRIVE_FULL_SCOPE = 'https://www.googleapis.com/auth/drive'
 const GOOGLE_CLIENT_ID_KEY = 'daftar-google-client-id'
+const GOOGLE_VERIFIED_CLIENT_KEY = 'daftar-google-verified-client'
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client'
+
+export const GOOGLE_CLIENT_ID_SETUP_MESSAGE =
+  'لم يتم إعداد Google Client ID. اذهب إلى Google Cloud Console > Credentials > أنشئ OAuth Client ID من نوع Web، وأضف رابط موقعك في Authorized JavaScript origins، ثم الصق الـ Client ID هنا'
+
+export type GoogleClientConfigReason =
+  | 'missing'
+  | 'invalid_format'
+  | 'invalid_client'
+  | 'origin_mismatch'
+  | 'popup_closed'
+
+export class GoogleClientConfigError extends Error {
+  reason: GoogleClientConfigReason
+  technicalDetail?: string
+
+  constructor(reason: GoogleClientConfigReason, technicalDetail?: string) {
+    super(GOOGLE_CLIENT_ID_SETUP_MESSAGE)
+    this.name = 'GoogleClientConfigError'
+    this.reason = reason
+    this.technicalDetail = technicalDetail
+  }
+}
 
 export class DriveTokenExpiredError extends Error {
   constructor(message = 'انتهت صلاحية ربط حساب قوقل (Drive). يرجى إعادة الربط للمتابعة.') {
@@ -65,17 +88,129 @@ export interface DriveSyncQueueState {
 
 const driveStateKey = (shopId: string) => `daftar-drive-link:${shopId}`
 const driveQueueKey = (shopId: string) => `daftar-drive-queue:${shopId}`
+const driveSkippedKey = (shopId: string) => `daftar-drive-skipped:${shopId}`
+
+export const readDriveSyncSkipped = (shopId: string): boolean => {
+  if (typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(driveSkippedKey(shopId)) === '1'
+  } catch {
+    return false
+  }
+}
+
+export const writeDriveSyncSkipped = (shopId: string, skipped: boolean): void => {
+  if (typeof localStorage === 'undefined') return
+  try {
+    if (skipped) localStorage.setItem(driveSkippedKey(shopId), '1')
+    else localStorage.removeItem(driveSkippedKey(shopId))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export const sanitizeGoogleClientId = (raw: string): string =>
+  raw.trim().replace(/^["']+|["']+$/g, '').trim()
+
+export const isValidGoogleClientIdFormat = (clientId: string): boolean => {
+  const clean = sanitizeGoogleClientId(clientId)
+  if (!clean) return false
+  const lower = clean.toLowerCase()
+  if (
+    lower.includes('your-google-oauth-client-id') ||
+    lower.includes('your-client-id') ||
+    lower.includes('placeholder') ||
+    lower.includes('example') ||
+    lower.includes('changeme')
+  ) {
+    return false
+  }
+  return /^\d{6,}-[a-z0-9._-]+\.apps\.googleusercontent\.com$/i.test(clean)
+}
+
+export const isGoogleClientErrorText = (...parts: Array<string | undefined | null>): boolean => {
+  const joined = parts
+    .filter((p): p is string => Boolean(p && p.trim()))
+    .join(' ')
+    .toLowerCase()
+  if (!joined) return false
+  return (
+    joined.includes('invalid_client') ||
+    joined.includes('oauth client was not found') ||
+    joined.includes('client was not found') ||
+    joined.includes('unauthorized_client') ||
+    joined.includes('deleted_client') ||
+    joined.includes('origin_mismatch') ||
+    joined.includes('redirect_uri_mismatch') ||
+    joined.includes('idpiframe_initialization_failed') ||
+    joined.includes('missing required parameter: client_id') ||
+    joined.includes('invalid client_id') ||
+    joined.includes('not a valid origin') ||
+    joined.includes('لم يتم إعداد google client id')
+  )
+}
+
+export const asGoogleClientConfigError = (issue: unknown): GoogleClientConfigError | null => {
+  if (issue instanceof GoogleClientConfigError) return issue
+  const text = issue instanceof Error ? `${issue.name} ${issue.message}` : typeof issue === 'string' ? issue : ''
+  if (!text || !isGoogleClientErrorText(text)) return null
+  const reason: GoogleClientConfigReason = text.toLowerCase().includes('origin') ? 'origin_mismatch' : 'invalid_client'
+  return new GoogleClientConfigError(reason, issue instanceof Error ? issue.message : text)
+}
+
+const currentOriginKey = (): string => {
+  if (typeof window === 'undefined') return 'node'
+  return window.location?.origin || 'unknown'
+}
+
+const verifiedStorageKey = (): string => `${GOOGLE_VERIFIED_CLIENT_KEY}:${currentOriginKey()}`
+
+const isGoogleClientVerifiedForOrigin = (clientId: string): boolean => {
+  if (typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(verifiedStorageKey()) === sanitizeGoogleClientId(clientId)
+  } catch {
+    return false
+  }
+}
+
+const markGoogleClientVerifiedForOrigin = (clientId: string): void => {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(verifiedStorageKey(), sanitizeGoogleClientId(clientId))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export const clearVerifiedGoogleClientForOrigin = (): void => {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(verifiedStorageKey())
+  } catch {
+    // ignore
+  }
+}
 
 export const getGoogleClientId = (): string => {
-  const envId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim()
-  if (envId && !envId.includes('your-google-oauth-client-id')) return envId
-  return localStorage.getItem(GOOGLE_CLIENT_ID_KEY)?.trim() ?? ''
+  if (typeof localStorage !== 'undefined') {
+    const stored = sanitizeGoogleClientId(localStorage.getItem(GOOGLE_CLIENT_ID_KEY) ?? '')
+    if (stored) return stored
+  }
+  const envId = sanitizeGoogleClientId((import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? '')
+  if (envId && !envId.toLowerCase().includes('your-google-oauth-client-id')) return envId
+  return ''
 }
 
 export const saveGoogleClientId = (clientId: string): void => {
-  const clean = clientId.trim()
+  if (typeof localStorage === 'undefined') return
+  const clean = sanitizeGoogleClientId(clientId)
+  const previous = sanitizeGoogleClientId(localStorage.getItem(GOOGLE_CLIENT_ID_KEY) ?? '')
   if (clean) localStorage.setItem(GOOGLE_CLIENT_ID_KEY, clean)
   else localStorage.removeItem(GOOGLE_CLIENT_ID_KEY)
+  if (clean !== previous) {
+    clearVerifiedGoogleClientForOrigin()
+  }
 }
 
 export const readDriveLinkState = (shopId: string): GoogleDriveLinkState => {
@@ -98,6 +233,7 @@ export const writeDriveLinkState = (shopId: string, state: GoogleDriveLinkState)
     return
   }
   localStorage.setItem(driveStateKey(shopId), JSON.stringify(state))
+  writeDriveSyncSkipped(shopId, false)
 }
 
 export const readDriveQueueState = (shopId: string): DriveSyncQueueState | null => {
@@ -177,17 +313,61 @@ const requireActiveToken = (state: GoogleDriveLinkState): string => {
   return state.accessToken
 }
 
-export const connectGoogleDriveAccount = async (
-  shopId: string,
-  existingState?: GoogleDriveLinkState,
-  options?: { fullDriveAccess?: boolean },
-): Promise<GoogleDriveLinkState> => {
+export const consumeGoogleOAuthErrorFromUrl = (): GoogleClientConfigError | null => {
+  if (typeof window === 'undefined') return null
+  const searchParams = new URLSearchParams(window.location.search)
+  const hashRaw = window.location.hash.replace(/^#/, '')
+  const hashParams = new URLSearchParams(hashRaw)
+
+  const errCode = searchParams.get('error') ?? hashParams.get('error')
+  const errDesc = searchParams.get('error_description') ?? hashParams.get('error_description')
+  if (!errCode && !errDesc) return null
+
+  const combined = `${errCode ?? ''} ${errDesc ?? ''}`.trim()
+  const lower = combined.toLowerCase()
+  const isClientConfigIssue =
+    isGoogleClientErrorText(errCode, errDesc) ||
+    lower.includes('provider is not enabled') ||
+    lower.includes('unsupported provider')
+
+  if (!isClientConfigIssue) return null
+
+  try {
+    for (const key of ['error', 'error_code', 'error_description']) {
+      searchParams.delete(key)
+      hashParams.delete(key)
+    }
+    const cleanSearch = searchParams.toString()
+    const cleanHash = hashParams.toString()
+    const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${cleanHash ? `#${cleanHash}` : ''}`
+    window.history.replaceState({}, document.title, nextUrl)
+  } catch {
+    // ignore history errors
+  }
+
+  return new GoogleClientConfigError(
+    lower.includes('origin') ? 'origin_mismatch' : 'invalid_client',
+    errDesc || errCode || undefined,
+  )
+}
+
+export const requestGoogleAccessToken = async (options: {
+  scope: string
+  prompt?: string
+  cancelErrorMessage?: string
+}): Promise<{ accessToken: string; expiresIn: number; clientId: string }> => {
   const clientId = getGoogleClientId()
   if (!clientId) {
-    throw new Error('أدخل Google Client ID أولاً في إعدادات Google Drive (أو عبر VITE_GOOGLE_CLIENT_ID).')
+    throw new GoogleClientConfigError('missing')
+  }
+  if (!isValidGoogleClientIdFormat(clientId)) {
+    throw new GoogleClientConfigError(
+      'invalid_format',
+      'صيغة Google Client ID غير صالحة (يجب أن تكون من نوع Web وتنتهي بـ .apps.googleusercontent.com).',
+    )
   }
   if (!navigator.onLine) {
-    throw new Error('يلزم اتصال بالإنترنت لربط حساب Google Drive.')
+    throw new Error('يلزم اتصال بالإنترنت لربط حساب قوقل.')
   }
 
   await loadGoogleGsiScript()
@@ -196,28 +376,99 @@ export const connectGoogleDriveAccount = async (
     throw new Error('تعذّر تهيئة عميل Google Identity Services.')
   }
 
-  const scope = options?.fullDriveAccess ? GOOGLE_DRIVE_FULL_SCOPE : GOOGLE_DRIVE_FILE_SCOPE
+  const prompt = options.prompt ?? 'consent'
 
-  const tokenResult = await new Promise<{ accessToken: string; expiresIn: number }>((resolve, reject) => {
-    const tokenClient = oauth2.initTokenClient({
-      client_id: clientId,
-      scope,
-      prompt: 'consent',
-      callback: response => {
-        if (response.error || !response.access_token) {
-          reject(new Error(response.error_description || 'تم إلغاء ربط حساب Google Drive.'))
-          return
-        }
-        resolve({
-          accessToken: response.access_token,
-          expiresIn: Number(response.expires_in) || 3600,
-        })
-      },
-      error_callback: err => {
-        reject(new Error(err.message || 'تعذّر فتح نافذة صلاحيات Google Drive.'))
-      },
-    })
-    tokenClient.requestAccessToken({ prompt: 'consent' })
+  return new Promise<{ accessToken: string; expiresIn: number; clientId: string }>((resolve, reject) => {
+    let settled = false
+    const finishResolve = (res: { accessToken: string; expiresIn: number; clientId: string }) => {
+      if (settled) return
+      settled = true
+      markGoogleClientVerifiedForOrigin(clientId)
+      resolve(res)
+    }
+    const finishReject = (err: Error) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
+
+    try {
+      const tokenClient = oauth2.initTokenClient({
+        client_id: clientId,
+        scope: options.scope,
+        prompt,
+        callback: response => {
+          if (isGoogleClientErrorText(response.error, response.error_description)) {
+            clearVerifiedGoogleClientForOrigin()
+            const detail = [response.error, response.error_description].filter(Boolean).join(' — ')
+            const reason: GoogleClientConfigReason = detail.toLowerCase().includes('origin')
+              ? 'origin_mismatch'
+              : 'invalid_client'
+            finishReject(new GoogleClientConfigError(reason, detail))
+            return
+          }
+          if (response.error === 'access_denied') {
+            finishReject(new Error('تم رفض منح صلاحية حساب قوقل.'))
+            return
+          }
+          if (response.error || !response.access_token) {
+            finishReject(new Error(response.error_description || options.cancelErrorMessage || 'تم إلغاء ربط حساب قوقل.'))
+            return
+          }
+          finishResolve({
+            accessToken: response.access_token,
+            expiresIn: Number(response.expires_in) || 3600,
+            clientId,
+          })
+        },
+        error_callback: err => {
+          const detail = [err.type, err.message].filter(Boolean).join(' — ')
+          if (isGoogleClientErrorText(err.type, err.message)) {
+            clearVerifiedGoogleClientForOrigin()
+            const reason: GoogleClientConfigReason = detail.toLowerCase().includes('origin')
+              ? 'origin_mismatch'
+              : 'invalid_client'
+            finishReject(new GoogleClientConfigError(reason, detail))
+            return
+          }
+          if (err.type === 'popup_failed_to_open') {
+            finishReject(new Error('تعذّر فتح نافذة قوقل المنبثقة. اسمح بالنوافذ المنبثقة لهذا الموقع وأعد المحاولة.'))
+            return
+          }
+          if (err.type === 'popup_closed') {
+            if (!isGoogleClientVerifiedForOrigin(clientId)) {
+              finishReject(new GoogleClientConfigError(
+                'popup_closed',
+                'أُغلقت نافذة قوقل قبل إكمال الربط (غالباً بسبب خطأ invalid_client / OAuth client was not found أو عدم إضافة رابط الموقع في Authorized JavaScript origins).',
+              ))
+              return
+            }
+            finishReject(new Error(options.cancelErrorMessage || 'تم إغلاق نافذة قوقل قبل إكمال الربط.'))
+            return
+          }
+          clearVerifiedGoogleClientForOrigin()
+          finishReject(new GoogleClientConfigError('invalid_client', detail || undefined))
+        },
+      })
+      tokenClient.requestAccessToken({ prompt })
+    } catch (issue) {
+      clearVerifiedGoogleClientForOrigin()
+      const converted = asGoogleClientConfigError(issue)
+      finishReject(converted ?? new GoogleClientConfigError('invalid_client', issue instanceof Error ? issue.message : String(issue)))
+    }
+  })
+}
+
+export const connectGoogleDriveAccount = async (
+  shopId: string,
+  existingState?: GoogleDriveLinkState,
+  options?: { fullDriveAccess?: boolean },
+): Promise<GoogleDriveLinkState> => {
+  const scope = options?.fullDriveAccess ? GOOGLE_DRIVE_FULL_SCOPE : GOOGLE_DRIVE_FILE_SCOPE
+  const tokenResult = await requestGoogleAccessToken({
+    scope,
+    prompt: 'consent',
+    cancelErrorMessage: 'تم إلغاء ربط حساب Google Drive.',
   })
 
   const aboutRes = await driveFetch(

@@ -1,16 +1,19 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CheckCircle2, Globe, LockKeyhole, Phone, Store, UserPlus, WifiOff } from 'lucide-react'
 import { shopTypes } from '../../constants/shopTypes'
 import { currencies } from '../../services/ledger/currency'
-import { saveGoogleClientId } from '../../services/drive/googleDriveService'
+import { asGoogleClientConfigError, GoogleClientConfigError } from '../../services/drive/googleDriveService'
 import { arabicErrorMessage } from '../../services/storage/errorMessages'
 import type { CurrencyCode, ShopType, UserAccount } from '../../types/ledger.types'
-import { Field, Modal } from '../shared'
+import { GoogleClientConfigModal } from '../drive/GoogleClientConfigModal'
+import { Field } from '../shared'
 
 export const AuthScreen = ({
   needsShopSetup,
   account,
   isOnline,
+  initialGoogleConfigError,
+  onClearGoogleConfigError,
   onSignInPhone,
   onSignUpPhone,
   onSignInGoogle,
@@ -20,6 +23,8 @@ export const AuthScreen = ({
   needsShopSetup: boolean
   account: UserAccount | null
   isOnline: boolean
+  initialGoogleConfigError?: GoogleClientConfigError | null
+  onClearGoogleConfigError?: () => void
   onSignInPhone: (phone: string, password: string) => Promise<void>
   onSignUpPhone: (input: {
     shopName: string
@@ -31,7 +36,7 @@ export const AuthScreen = ({
     customType?: string
     currency: CurrencyCode
   }) => Promise<unknown>
-  onSignInGoogle: () => Promise<{ needsGoogleClientId?: boolean; redirected?: boolean } | unknown>
+  onSignInGoogle: () => Promise<{ redirected?: boolean } | unknown>
   onCompleteShopSetup: (input: {
     shopName: string
     ownerName: string
@@ -53,8 +58,14 @@ export const AuthScreen = ({
   const [currency, setCurrency] = useState<CurrencyCode>('YER')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [showClientIdPrompt, setShowClientIdPrompt] = useState(false)
-  const [googleClientIdInput, setGoogleClientIdInput] = useState('')
+  const [skipNote, setSkipNote] = useState('')
+  const [googleConfigError, setGoogleConfigError] = useState<GoogleClientConfigError | null>(initialGoogleConfigError ?? null)
+
+  useEffect(() => {
+    if (initialGoogleConfigError) {
+      setGoogleConfigError(initialGoogleConfigError)
+    }
+  }, [initialGoogleConfigError])
 
   const handleLogin = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -94,13 +105,18 @@ export const AuthScreen = ({
   const handleGoogle = async () => {
     setBusy(true)
     setError('')
+    setSkipNote('')
     try {
-      const res = await onSignInGoogle()
-      if (res && typeof res === 'object' && 'needsGoogleClientId' in res && res.needsGoogleClientId) {
-        setShowClientIdPrompt(true)
-      }
+      await onSignInGoogle()
+      setGoogleConfigError(null)
+      onClearGoogleConfigError?.()
     } catch (issue) {
-      setError(arabicErrorMessage(issue, 'تعذّر تسجيل الدخول بحساب قوقل'))
+      const configErr = asGoogleClientConfigError(issue)
+      if (configErr) {
+        setGoogleConfigError(configErr)
+      } else {
+        setError(arabicErrorMessage(issue, 'تعذّر تسجيل الدخول بحساب قوقل'))
+      }
     } finally {
       setBusy(false)
     }
@@ -325,42 +341,33 @@ export const AuthScreen = ({
           <Globe size={17} /> {mode === 'login' ? 'تسجيل الدخول بحساب قوقل' : 'التسجيل بحساب قوقل'}
         </button>
 
+        {skipNote && <div className="drive-skipped-note" role="status">{skipNote}</div>}
+
         <p className="auth-privacy-note">
           كل حساب منفصل تماماً عن الآخر ولا يرى أي مستخدم بيانات مستخدم آخر.
         </p>
       </section>
 
-      {showClientIdPrompt && (
-        <Modal title="إعداد Google OAuth Client ID" onClose={() => setShowClientIdPrompt(false)}>
-          <div className="form-stack">
-            <p className="confirm-modal-message">
-              لتسجيل الدخول بحساب قوقل مباشرة دون إعداد Supabase، أدخل Google OAuth Client ID الخاص بتطبيقك (أو أضفه في <code>VITE_GOOGLE_CLIENT_ID</code>).
-            </p>
-            <Field label="Google Client ID">
-              <input
-                dir="ltr"
-                value={googleClientIdInput}
-                onChange={e => setGoogleClientIdInput(e.target.value)}
-                placeholder="123456789-xxxx.apps.googleusercontent.com"
-              />
-            </Field>
-            <div className="modal-actions">
-              <button type="button" className="button button-quiet" onClick={() => setShowClientIdPrompt(false)}>إلغاء</button>
-              <button
-                type="button"
-                className="button button-primary"
-                disabled={!googleClientIdInput.trim()}
-                onClick={() => {
-                  saveGoogleClientId(googleClientIdInput)
-                  setShowClientIdPrompt(false)
-                  void handleGoogle()
-                }}
-              >
-                حفظ والمتابعة مع قوقل
-              </button>
-            </div>
-          </div>
-        </Modal>
+      {googleConfigError && (
+        <GoogleClientConfigModal
+          title="تعذّر ربط حساب قوقل — إعداد Google Client ID"
+          initialError={googleConfigError}
+          onRetry={async () => {
+            await onSignInGoogle()
+            setGoogleConfigError(null)
+            onClearGoogleConfigError?.()
+          }}
+          onSkipWithoutSync={() => {
+            setGoogleConfigError(null)
+            onClearGoogleConfigError?.()
+            setError('')
+            setSkipNote('تعمل الآن محلياً بدون ربط قوقل أو مزامنة — يمكنك تسجيل الدخول أو إنشاء حساب برقم الجوال وكلمة المرور.')
+          }}
+          onClose={() => {
+            setGoogleConfigError(null)
+            onClearGoogleConfigError?.()
+          }}
+        />
       )}
     </div>
   )
