@@ -1,16 +1,20 @@
 import { useState, type ReactNode } from 'react'
 import {
   Ban,
+  BarChart3,
   Bell,
   Boxes,
   ChartNoAxesCombined,
   Cloud,
   CloudOff,
   FileBarChart2,
+  FileUp,
+  History,
   Menu,
   Mic,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   Settings,
   Store,
   Truck,
@@ -20,6 +24,7 @@ import {
 } from 'lucide-react'
 import type { AppTab, Shop } from '../../types/ledger.types'
 import { shopTypeLabel } from '../../constants/shopTypes'
+import type { TopSyncBadgeState } from '../../hooks/useDaftarStore'
 
 const navigation: Array<{ id: AppTab; label: string; shortLabel: string; icon: typeof Store }> = [
   { id: 'home', label: 'الرئيسية', shortLabel: 'الرئيسية', icon: ChartNoAxesCombined },
@@ -29,18 +34,40 @@ const navigation: Array<{ id: AppTab; label: string; shortLabel: string; icon: t
   { id: 'blocked', label: 'الممنوعين من الدين', shortLabel: 'الممنوعين', icon: Ban },
   { id: 'report', label: 'تقرير اليوم', shortLabel: 'تقرير اليوم', icon: FileBarChart2 },
   { id: 'collections', label: 'التحصيل', shortLabel: 'التحصيل', icon: Bell },
+  { id: 'import', label: 'استيراد من تطبيق آخر', shortLabel: 'استيراد', icon: FileUp },
+  { id: 'analytics', label: 'تحليل البيانات', shortLabel: 'التحليل', icon: BarChart3 },
+  { id: 'audit', label: 'سجل العمليات', shortLabel: 'السجل', icon: History },
   { id: 'settings', label: 'الإعدادات', shortLabel: 'الإعدادات', icon: Settings },
 ]
 
 const mobilePrimaryIds: AppTab[] = ['home', 'customers', 'products', 'suppliers', 'report']
 
-export const AppShell = ({ tab, setTab, shop, shops, onSelectShop, syncState, onNewTransaction, onOpenAssistant, children }: {
+const syncLabel = (state: TopSyncBadgeState): string => {
+  if (state === 'synced') return 'تمت المزامنة ✓'
+  if (state === 'offline') return 'بانتظار الاتصال...'
+  if (state === 'syncing') return 'جارٍ المزامنة...'
+  if (state === 'token_expired') return 'إعادة ربط Drive'
+  if (state === 'error') return 'تعذّرت المزامنة'
+  return 'محفوظ محلياً'
+}
+
+export const AppShell = ({
+  tab,
+  setTab,
+  shop,
+  shops,
+  onSelectShop,
+  topSyncBadge,
+  onNewTransaction,
+  onOpenAssistant,
+  children,
+}: {
   tab: AppTab
   setTab: (tab: AppTab) => void
   shop: Shop
   shops: Shop[]
   onSelectShop: (id: string) => void
-  syncState: 'local' | 'synced' | 'offline' | 'error'
+  topSyncBadge: TopSyncBadgeState
   onNewTransaction: () => void
   onOpenAssistant: () => void
   children: ReactNode
@@ -54,19 +81,57 @@ export const AppShell = ({ tab, setTab, shop, shops, onSelectShop, syncState, on
     setMoreOpen(false)
   }
 
+  const label = syncLabel(topSyncBadge)
+
   return (
     <div className="app-shell" dir="rtl">
       <aside className="sidebar">
-        <div className="brand"><div className="brand-mark">د</div><div><strong>دَفتر</strong><small>حسابات محلك بسهولة</small></div></div>
-        <div className="shop-switcher"><span className="shop-avatar">🏪</span><div className="shop-select-wrap"><small>المحل الحالي</small><select value={shop.id} onChange={event => onSelectShop(event.target.value)} aria-label="اختر المحل">{shops.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select><small>{shopTypeLabel(shop.type, shop.customType)}</small></div></div>
+        <div className="brand">
+          <div className="brand-mark">د</div>
+          <div>
+            <strong>دَفتر</strong>
+            <small>حسابات محلك بسهولة</small>
+          </div>
+        </div>
+        <div className="shop-switcher">
+          <span className="shop-avatar">🏪</span>
+          <div className="shop-select-wrap">
+            <small>المحل الحالي</small>
+            <select value={shop.id} onChange={event => onSelectShop(event.target.value)} aria-label="اختر المحل">
+              {shops.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+            <small>{shopTypeLabel(shop.type, shop.customType)}</small>
+          </div>
+        </div>
         <nav className="side-nav" aria-label="القائمة الرئيسية">
-          {navigation.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => chooseTab(id)} className={`nav-item ${tab === id ? 'active' : ''}`}><Icon size={19} /><span>{label}</span>{tab === id && <span className="nav-indicator" />}</button>)}
+          {navigation.map(({ id, label: navLabel, icon: Icon }) => (
+            <button key={id} onClick={() => chooseTab(id)} className={`nav-item ${tab === id ? 'active' : ''}`}>
+              <Icon size={19} />
+              <span>{navLabel}</span>
+              {tab === id && <span className="nav-indicator" />}
+            </button>
+          ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className={`connection ${syncState}`}><span className="connection-dot" />{syncState === 'synced' ? <><Cloud size={16} /> متصل ومتزامن</> : syncState === 'offline' ? <><WifiOff size={16} /> تعمل دون إنترنت</> : syncState === 'error' ? <><CloudOff size={16} /> تعذّرت المزامنة</> : <><CloudOff size={16} /> حفظ على هذا الجهاز</>}</div>
-          <div className="owner-card"><span className="owner-avatar">{shop.ownerName.slice(0, 1)}</span><div><strong>{shop.ownerName}</strong><small>مالك المحل</small></div><Menu size={18} /></div>
+          <div className={`connection ${topSyncBadge}`}>
+            <span className="connection-dot" />
+            {topSyncBadge === 'synced' ? <Cloud size={16} />
+              : topSyncBadge === 'offline' ? <WifiOff size={16} />
+                : topSyncBadge === 'syncing' ? <RefreshCw size={16} />
+                  : <CloudOff size={16} />}
+            <span>{label}</span>
+          </div>
+          <div className="owner-card">
+            <span className="owner-avatar">{shop.ownerName.slice(0, 1)}</span>
+            <div>
+              <strong>{shop.ownerName}</strong>
+              <small>{shop.email || shop.phone || 'مالك المحل'}</small>
+            </div>
+            <Menu size={18} />
+          </div>
         </div>
       </aside>
+
       <main className="main-area">
         <header className="topbar">
           <div>
@@ -74,9 +139,16 @@ export const AppShell = ({ tab, setTab, shop, shops, onSelectShop, syncState, on
             <h1>{navigation.find(item => item.id === tab)?.label ?? 'دَفتر'}</h1>
           </div>
           <div className="topbar-actions">
-            <span className={`online-pill ${syncState}`}><span />{syncState === 'offline' ? 'دون إنترنت' : syncState === 'synced' ? 'متزامن' : 'محفوظ محلياً'}</span>
-            <button className="button button-outline quick-action" onClick={() => chooseTab('report')}><FileBarChart2 size={17} /> تقرير اليوم</button>
-            <button className="button button-primary quick-action" onClick={onNewTransaction}><Plus size={18} /> تسجيل حركة</button>
+            <span className={`online-pill ${topSyncBadge}`} role="status">
+              <span />
+              {label}
+            </span>
+            <button className="button button-outline quick-action" onClick={() => chooseTab('report')}>
+              <FileBarChart2 size={17} /> تقرير اليوم
+            </button>
+            <button className="button button-primary quick-action" onClick={onNewTransaction}>
+              <Plus size={18} /> تسجيل حركة
+            </button>
           </div>
         </header>
 
@@ -97,10 +169,10 @@ export const AppShell = ({ tab, setTab, shop, shops, onSelectShop, syncState, on
                 <button className="icon-button" onClick={() => setMoreOpen(false)} aria-label="إغلاق"><X size={18} /></button>
               </div>
               <div className="mobile-more-grid">
-                {mobileSecondary.map(({ id, label, icon: Icon }) => (
+                {mobileSecondary.map(({ id, label: itemLabel, icon: Icon }) => (
                   <button key={id} className={`mobile-more-item ${tab === id ? 'active' : ''}`} onClick={() => chooseTab(id)}>
                     <Icon size={20} />
-                    <span>{label}</span>
+                    <span>{itemLabel}</span>
                   </button>
                 ))}
                 <button className="mobile-more-item" onClick={() => { setMoreOpen(false); onNewTransaction() }}>

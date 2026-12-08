@@ -1,5 +1,5 @@
 import type { CashSale, Product, Supplier, SupplierTransaction, Transaction } from '../../types/ledger.types'
-import { isInCurrentMonth, isSameLocalDay, localDateKey } from '../ledger/ledgerEngine'
+import { isInCurrentMonth, isSameLocalDay, localDateKey, paymentCashOnly } from '../ledger/ledgerEngine'
 import { normalizeArabicText } from '../customers/customerName'
 
 const DAY_MS = 86400000
@@ -147,7 +147,7 @@ export const computeDailyReport = (
   const debtSales = dayDebts.reduce((sum, tx) => sum + tx.amount, 0)
   const cashSales = dayCash.reduce((sum, sale) => sum + sale.amount, 0)
   const totalSales = debtSales + cashSales
-  const paidToday = dayPayments.reduce((sum, tx) => sum + tx.amount, 0)
+  const paidToday = dayPayments.reduce((sum, tx) => sum + paymentCashOnly(tx), 0)
 
   let profitToday = 0
   let hasCostData = false
@@ -182,7 +182,9 @@ export const computeDailyReport = (
     profitToday,
     hasCostData,
     topProducts,
-    paidCustomers: dayPayments.map(tx => ({ customerId: tx.customerId, amount: tx.amount, createdAt: tx.createdAt })),
+    paidCustomers: dayPayments
+      .filter(tx => paymentCashOnly(tx) > 0)
+      .map(tx => ({ customerId: tx.customerId, amount: paymentCashOnly(tx), createdAt: tx.createdAt })),
   }
 }
 

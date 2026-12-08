@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppShell } from './components/layout/AppShell'
+import { AuthScreen } from './components/auth/AuthScreen'
 import { DashboardView, type CustomerWithBalance } from './components/dashboard/DashboardView'
 import { CustomersListView } from './components/customers/CustomersListView'
 import { CustomerDetailView } from './components/customers/CustomerDetailView'
@@ -10,13 +11,24 @@ import { SuppliersView } from './components/suppliers/SuppliersView'
 import { BlockedCustomersView } from './components/customers/BlockedCustomersView'
 import { DailyReportView } from './components/report/DailyReportView'
 import { CollectionsView } from './components/collections/CollectionsView'
+import { ImportAccountsView } from './components/import/ImportAccountsView'
+import { DataAnalysisView } from './components/analytics/DataAnalysisView'
+import { AuditLogView } from './components/audit/AuditLogView'
 import { SettingsView } from './components/settings/SettingsView'
 import { VoiceLedgerModal } from './components/voice/VoiceLedgerModal'
 import { CurrencyProvider } from './components/shared'
 import { useDaftarStore } from './hooks/useDaftarStore'
 import { customerBalance, getDebtorRating } from './services/ledger/ledgerEngine'
 import { shopTypes } from './constants/shopTypes'
-import type { AppTab, Transaction, TransactionItem, TransactionType } from './types/ledger.types'
+import type {
+  AppTab,
+  CashSale,
+  Customer,
+  InvoiceStatus,
+  Transaction,
+  TransactionItem,
+  TransactionType,
+} from './types/ledger.types'
 
 interface TransactionDraft {
   customerId?: string
@@ -24,6 +36,7 @@ interface TransactionDraft {
   amount?: number
   note?: string
   transaction?: Transaction
+  cashSale?: CashSale
 }
 
 export default function App() {
@@ -31,97 +44,399 @@ export default function App() {
   const [tab, setTab] = useState<AppTab>('home')
   const [selectedCustomerId, setSelectedCustomerId] = useState('')
   const [addingCustomer, setAddingCustomer] = useState(false)
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null)
   const [transactionDraft, setTransactionDraft] = useState<TransactionDraft | null>(null)
   const [voiceOpen, setVoiceOpen] = useState(false)
   const [toast, setToast] = useState('')
   const toastTimer = useRef<number | null>(null)
-  const activeCurrency = store.data.shop.currency ?? 'YER'
-
-  const customers = useMemo<CustomerWithBalance[]>(() => store.data.customers.map(customer => ({
-    ...customer,
-    ...customerBalance(customer, store.data.transactions),
-    rating: getDebtorRating(customer, store.data.transactions),
-  })), [store.data.customers, store.data.transactions])
-  const selectedCustomer = store.data.customers.find(customer => customer.id === selectedCustomerId)
-  const shopType = shopTypes.find(item => item.id === store.data.shop.type)
 
   const notify = (message: string) => {
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
     setToast(message)
     toastTimer.current = window.setTimeout(() => setToast(current => current === message ? '' : current), 3600)
   }
+
   useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }, [])
+
+  // Reset UI selection when switching accounts/shops
+  useEffect(() => {
+    setSelectedCustomerId('')
+    setTransactionDraft(null)
+    setEditingCustomer(null)
+    setAddingCustomer(false)
+    setTab('home')
+  }, [store.account?.id])
+
+  const data = store.data
+
+  const customers = useMemo<CustomerWithBalance[]>(() => {
+    if (!data) return []
+    return data.customers.map(customer => ({
+      ...customer,
+      ...customerBalance(customer, data.transactions),
+      rating: getDebtorRating(customer, data.transactions),
+    }))
+  }, [data])
+
+  if (store.startupError) {
+    return (
+      <div className="startup-error" dir="rtl" role="alert">
+        <div className="brand-mark">د</div>
+        <h1>تعذّر فتح دفتر البيانات</h1>
+        <p>{store.startupError}</p>
+        <button className="button button-primary" onClick={() => window.location.reload()}>إعادة المحاولة</button>
+      </div>
+    )
+  }
+
+  if (!store.ready) {
+    return (
+      <div className="loading-screen" dir="rtl">
+        <div className="brand-mark">د</div>
+        <strong>دفترك يجهز...</strong>
+      </div>
+    )
+  }
+
+  // Section 1: Strict auth gate — never expose any shop data when signed out or before shop setup
+  if (!store.account || store.needsShopSetup || !data) {
+    return (
+      <AuthScreen
+        needsShopSetup={store.needsShopSetup}
+        account={store.account}
+        isOnline={store.isOnline}
+        onSignInPhone={store.signInWithPhone}
+        onSignUpPhone={store.signUpWithPhone}
+        onSignInGoogle={store.signInWithGoogle}
+        onCompleteShopSetup={store.completeInitialShopSetup}
+        onSignOut={store.signOut}
+      />
+    )
+  }
+
+  const activeCurrency = data.shop.currency ?? 'YER'
+  const selectedCustomer = data.customers.find(customer => customer.id === selectedCustomerId)
+  const shopType = shopTypes.find(item => item.id === data.shop.type)
+
   const openNewTransaction = (draft: TransactionDraft = { type: 'debt' }) => {
-    if (!store.data.customers.length && draft.type === 'payment') {
+    if (!data.customers.length && draft.type === 'payment') {
       notify('أضف زبوناً أولاً قبل تسجيل حركة')
       setTab('customers')
       return
     }
     setTransactionDraft(draft)
   }
-  const addTransaction = (input: { transactionId?: string; customerId?: string; customerName?: string; type: TransactionType; items: TransactionItem[]; amount: number; note?: string; createdAt?: string }) => {
+
+  const saveTransaction = (input: {
+    transactionId?: string
+    customerId?: string
+    customerName?: string
+    type: TransactionType
+    invoiceId?: string
+    items: TransactionItem[]
+    amount: number
+    discountAmount?: number
+    paymentKind?: 'payment' | 'discount'
+    note?: string
+    createdAt?: string
+    invoiceStatus?: InvoiceStatus
+    paidAmountOverride?: number
+  }) => {
     store.addTransaction(input)
-    notify(input.transactionId ? 'تم تحديث الفاتورة بنجاح' : input.type === 'debt' ? 'تم تسجيل الفاتورة بنجاح' : 'تم تسجيل السداد بنجاح')
+    notify(
+      input.transactionId
+        ? 'تم حفظ التعديلات وإعادة حساب الأرصدة والمخزون'
+        : input.type === 'debt'
+          ? 'تم تسجيل الفاتورة بنجاح'
+          : 'تم تسجيل السداد بنجاح',
+    )
   }
-  const selectCustomer = (id: string) => { setSelectedCustomerId(id); setTab('customers') }
+
+  const selectCustomer = (id: string) => {
+    setSelectedCustomerId(id)
+    setTab('customers')
+  }
+
   const closeCycle = (customer: CustomerWithBalance) => {
     store.closeCustomerCycle(customer.id, { debt: customer.debt, paid: customer.paid, remaining: customer.remaining })
     notify(`تم إغلاق دورة حساب ${customer.name} وترحيل الرصيد المتبقي`)
   }
 
-  if (store.startupError) return <div className="startup-error" dir="rtl" role="alert"><div className="brand-mark">د</div><h1>تعذّر فتح دفتر البيانات</h1><p>{store.startupError}</p><button className="button button-primary" onClick={() => window.location.reload()}>إعادة المحاولة</button></div>
-  if (!store.ready) return <div className="loading-screen" dir="rtl"><div className="brand-mark">د</div><strong>دفترك يجهز...</strong></div>
-
-  const content = tab === 'home' ? <DashboardView customers={customers} products={store.data.products} metrics={store.dashboardMetrics} onCustomers={() => setTab('customers')} onProducts={() => setTab('products')} onDailyReport={() => setTab('report')} onSelectCustomer={selectCustomer} onAddCustomer={() => setAddingCustomer(true)} onVoice={() => setVoiceOpen(true)} onAddTransaction={() => openNewTransaction()} />
-    : tab === 'customers' ? selectedCustomer
-      ? <CustomerDetailView customer={selectedCustomer} shopName={store.data.shop.name} transactions={store.data.transactions.filter(item => item.customerId === selectedCustomer.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))} archives={store.data.archives.filter(item => item.customerId === selectedCustomer.id).sort((a, b) => b.closedAt.localeCompare(a.closedAt))} balance={customerBalance(selectedCustomer, store.data.transactions)} onBack={() => setSelectedCustomerId('')} onNewTransaction={type => openNewTransaction({ customerId: selectedCustomer.id, type })} onEditInvoice={transaction => setTransactionDraft({ customerId: selectedCustomer.id, type: 'debt', transaction })} onPayInvoice={(invoiceId, amount, createdAt, note) => { store.addTransaction({ customerId: selectedCustomer.id, invoiceId, type: 'payment', items: [], amount, createdAt, note: note ?? 'سداد الفاتورة' }); notify('تم تسجيل سداد الفاتورة') }} onPayAll={() => { const balance = customerBalance(selectedCustomer, store.data.transactions); if (balance.remaining <= 0) return; store.addTransaction({ customerId: selectedCustomer.id, type: 'payment', items: [], amount: balance.remaining, note: 'سداد كامل الحساب' }); notify('تم تسجيل سداد كامل الحساب') }} onCloseCycle={() => { const balance = customerBalance(selectedCustomer, store.data.transactions); closeCycle({ ...selectedCustomer, ...balance, rating: getDebtorRating(selectedCustomer, store.data.transactions) }) }} onToggleBlocked={blocked => { store.toggleCustomerBlocked(selectedCustomer.id, blocked); notify(blocked ? `تم حظر ${selectedCustomer.name} من الدين` : `تم فك الحظر عن ${selectedCustomer.name}`) }} />
-      : <CustomersListView customers={customers} transactions={store.data.transactions} onSelect={setSelectedCustomerId} onAdd={() => setAddingCustomer(true)} onVoice={() => setVoiceOpen(true)} />
-    : tab === 'products' ? <ProductsView products={store.data.products} categories={shopType?.categories ?? ['عام']} suggestions={shopType?.suggestions ?? []} onSave={store.saveProduct} />
-    : tab === 'suppliers' ? <SuppliersView suppliers={store.data.suppliers ?? []} supplierTransactions={store.data.supplierTransactions ?? []} onAddDebt={store.addSupplierDebt} onPaySupplier={store.paySupplier} onToast={notify} />
-    : tab === 'blocked' ? <BlockedCustomersView customers={customers} onToggleBlock={store.toggleCustomerBlocked} onSelectCustomer={selectCustomer} onToast={notify} />
-    : tab === 'report' ? <DailyReportView shopName={store.data.shop.name} transactions={store.data.transactions} cashSales={store.data.cashSales ?? []} products={store.data.products} customers={store.data.customers} onToast={notify} />
-    : tab === 'collections' ? <CollectionsView customers={customers} onCloseCycle={closeCycle} onToast={notify} />
-    : <SettingsView shop={store.data.shop} shops={store.shops} syncState={store.syncState} isOwnerAuthenticated={Boolean(store.authUserId && store.authUserId === store.data.shop.ownerId)} verificationPhone={store.ownerVerificationPhone} onSignIn={store.signInOwner} onVerifyOtp={store.verifyOwnerOtp} onSignOut={store.signOutOwner} onSelectShop={id => { setSelectedCustomerId(''); void store.selectShop(id) }} onCreate={store.createShop} onChangeCurrency={store.setCurrency} onDownloadBackup={store.downloadBackup} onRestoreBackup={store.restoreBackup} onResetDemoData={store.resetShopToEmpty} onToast={notify} />
-
-  return <CurrencyProvider currency={activeCurrency}>
-    <AppShell tab={tab} setTab={next => { setTab(next); if (next !== 'customers') setSelectedCustomerId('') }} shop={store.data.shop} shops={store.shops} onSelectShop={id => { setSelectedCustomerId(''); void store.selectShop(id) }} syncState={store.syncState} onNewTransaction={() => openNewTransaction()} onOpenAssistant={() => setVoiceOpen(true)}>
-      {content}
-    </AppShell>
-    {addingCustomer && <AddCustomerModal onSave={async input => { await store.addCustomer(input); notify('تمت إضافة الزبون إلى دفترك') }} onClose={() => setAddingCustomer(false)} />}
-    {transactionDraft && <TransactionModal customers={store.data.customers} products={store.data.products} initialCustomerId={transactionDraft.customerId} initialType={transactionDraft.type} initialAmount={transactionDraft.amount} initialNote={transactionDraft.note} initialTransaction={transactionDraft.transaction} onSave={addTransaction} onSaveCashSale={input => { store.addCashSale(input); notify('تم تسجيل البيع الكاش وتحديث المخزون') }} onClose={() => setTransactionDraft(null)} />}
-    {voiceOpen && (
-      <VoiceLedgerModal
-        customers={store.data.customers}
-        products={store.data.products}
-        transactions={store.data.transactions}
-        suppliers={store.data.suppliers ?? []}
-        supplierTransactions={store.data.supplierTransactions ?? []}
-        cashSales={store.data.cashSales ?? []}
-        shopId={store.data.shop.id}
-        shopName={store.data.shop.name}
-        onSaveTransaction={addTransaction}
-        onAddCustomer={async input => {
-          const created = await store.addCustomer(input)
-          notify(`تمت إضافة الزبون ${created.name}`)
-          return created
+  const content = tab === 'home' ? (
+    <DashboardView
+      customers={customers}
+      products={data.products}
+      metrics={store.dashboardMetrics}
+      onCustomers={() => setTab('customers')}
+      onProducts={() => setTab('products')}
+      onDailyReport={() => setTab('report')}
+      onSelectCustomer={selectCustomer}
+      onEditCustomer={customer => setEditingCustomer(customer)}
+      onAddCustomer={() => setAddingCustomer(true)}
+      onVoice={() => setVoiceOpen(true)}
+      onAddTransaction={() => openNewTransaction()}
+    />
+  ) : tab === 'customers' ? (
+    selectedCustomer ? (
+      <CustomerDetailView
+        customer={selectedCustomer}
+        shopName={data.shop.name}
+        transactions={data.transactions.filter(item => item.customerId === selectedCustomer.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))}
+        archives={data.archives.filter(item => item.customerId === selectedCustomer.id).sort((a, b) => b.closedAt.localeCompare(a.closedAt))}
+        balance={customerBalance(selectedCustomer, data.transactions)}
+        onBack={() => setSelectedCustomerId('')}
+        onEditCustomer={cust => setEditingCustomer(cust)}
+        onDeleteCustomer={custId => {
+          store.deleteCustomer(custId)
+          notify('تم حذف الزبون وتحديث الأرصدة')
         }}
+        onNewTransaction={type => openNewTransaction({ customerId: selectedCustomer.id, type })}
+        onEditInvoice={transaction => setTransactionDraft({ customerId: selectedCustomer.id, type: 'debt', transaction })}
+        onEditPayment={transaction => setTransactionDraft({ customerId: selectedCustomer.id, type: 'payment', transaction })}
         onDeleteTransaction={txId => {
           store.deleteTransaction(txId)
-          notify('تم حذف العملية وتحديث الرصيد')
+          notify('تم حذف العملية وإعادة حساب الفواتير والرصيد')
         }}
-        onPaySupplier={input => {
-          store.paySupplier(input)
-          notify('تم تسجيل سداد المورد')
+        onPayInvoice={(invoiceId, amount, createdAt, note, discountAmount) => {
+          store.addTransaction({
+            customerId: selectedCustomer.id,
+            invoiceId,
+            type: 'payment',
+            items: [],
+            amount,
+            discountAmount,
+            createdAt,
+            note: note ?? 'سداد الفاتورة',
+          })
+          notify('تم تسجيل سداد الفاتورة')
         }}
-        onToggleBlock={(customerId, blocked) => {
-          store.toggleCustomerBlocked(customerId, blocked)
-          notify(blocked ? 'تم حظر الزبون من الدين' : 'تم فك الحظر عن الزبون')
+        onPayAll={() => {
+          const balance = customerBalance(selectedCustomer, data.transactions)
+          if (balance.remaining <= 0) return
+          store.addTransaction({
+            customerId: selectedCustomer.id,
+            type: 'payment',
+            items: [],
+            amount: balance.remaining,
+            note: 'سداد كامل الحساب',
+          })
+          notify('تم تسجيل سداد كامل الحساب')
         }}
-        onOpenDailyReport={() => setTab('report')}
-        onClose={() => setVoiceOpen(false)}
+        onCloseCycle={() => {
+          const balance = customerBalance(selectedCustomer, data.transactions)
+          closeCycle({ ...selectedCustomer, ...balance, rating: getDebtorRating(selectedCustomer, data.transactions) })
+        }}
+        onToggleBlocked={blocked => {
+          store.toggleCustomerBlocked(selectedCustomer.id, blocked)
+          notify(blocked ? `تم حظر ${selectedCustomer.name} من الدين` : `تم فك الحظر عن ${selectedCustomer.name}`)
+        }}
       />
-    )}
-    {store.syncState === 'error' && <div className="sync-error" role="status">{store.errorMessage || 'تعذّرت المزامنة. بياناتك محفوظة على هذا الجهاز.'}</div>}
-    {toast && <div className="toast-message" role="status">{toast}</div>}
-  </CurrencyProvider>
+    ) : (
+      <CustomersListView
+        customers={customers}
+        transactions={data.transactions}
+        onSelect={setSelectedCustomerId}
+        onEditCustomer={cust => setEditingCustomer(cust)}
+        onEditInvoice={tx => setTransactionDraft({ customerId: tx.customerId, type: 'debt', transaction: tx })}
+        onAdd={() => setAddingCustomer(true)}
+        onVoice={() => setVoiceOpen(true)}
+      />
+    )
+  ) : tab === 'products' ? (
+    <ProductsView
+      products={data.products}
+      categories={shopType?.categories ?? ['عام']}
+      suggestions={shopType?.suggestions ?? []}
+      onSave={store.saveProduct}
+      onDelete={productId => {
+        store.deleteProduct(productId)
+        notify('تم حذف المنتج من المخزون')
+      }}
+    />
+  ) : tab === 'suppliers' ? (
+    <SuppliersView
+      suppliers={data.suppliers ?? []}
+      supplierTransactions={data.supplierTransactions ?? []}
+      onAddDebt={store.addSupplierDebt}
+      onPaySupplier={store.paySupplier}
+      onUpdateSupplier={store.updateSupplier}
+      onDeleteSupplier={store.deleteSupplier}
+      onUpdateSupplierTransaction={store.updateSupplierTransaction}
+      onDeleteSupplierTransaction={store.deleteSupplierTransaction}
+      onToast={notify}
+    />
+  ) : tab === 'blocked' ? (
+    <BlockedCustomersView
+      customers={customers}
+      onToggleBlock={store.toggleCustomerBlocked}
+      onSelectCustomer={selectCustomer}
+      onEditCustomer={cust => setEditingCustomer(cust)}
+      onToast={notify}
+    />
+  ) : tab === 'report' ? (
+    <DailyReportView
+      shopName={data.shop.name}
+      transactions={data.transactions}
+      cashSales={data.cashSales ?? []}
+      products={data.products}
+      customers={data.customers}
+      onEditCashSale={sale => setTransactionDraft({ type: 'debt', cashSale: sale })}
+      onDeleteCashSale={store.deleteCashSale}
+      onEditTransaction={tx => setTransactionDraft({ customerId: tx.customerId, type: tx.type, transaction: tx })}
+      onToast={notify}
+    />
+  ) : tab === 'collections' ? (
+    <CollectionsView
+      customers={customers}
+      onCloseCycle={closeCycle}
+      onEditCustomer={cust => setEditingCustomer(cust)}
+      onToast={notify}
+    />
+  ) : tab === 'import' ? (
+    <ImportAccountsView
+      customers={data.customers}
+      suppliers={data.suppliers ?? []}
+      driveState={store.driveState}
+      onConnectDrive={store.connectDrive}
+      onExecuteImport={store.applyAccountImport}
+      onToast={notify}
+    />
+  ) : tab === 'analytics' ? (
+    <DataAnalysisView
+      data={data}
+      driveState={store.driveState}
+      onConnectDrive={store.connectDrive}
+      onToast={notify}
+    />
+  ) : tab === 'audit' ? (
+    <AuditLogView auditLogs={data.auditLogs ?? []} />
+  ) : (
+    <SettingsView
+      account={store.account}
+      shop={data.shop}
+      shops={store.shops}
+      syncState={store.syncState}
+      driveState={store.driveState}
+      driveSyncing={store.driveSyncing}
+      drivePending={store.drivePending}
+      driveWarning={store.driveWarning}
+      onSelectShop={id => { setSelectedCustomerId(''); void store.selectShop(id) }}
+      onCreateShop={store.createAdditionalShop}
+      onUpdateShopSettings={store.updateShopSettings}
+      onChangeCurrency={store.setCurrency}
+      onDownloadBackup={store.downloadBackup}
+      onRestoreBackupWithMode={store.restoreBackupWithMode}
+      onResetDemoData={store.resetShopToEmpty}
+      onConnectDrive={store.connectDrive}
+      onDisconnectDrive={store.disconnectDrive}
+      onUploadDriveNow={store.uploadDriveNow}
+      onFetchDriveBackups={store.fetchDriveBackups}
+      onFetchDriveBackupText={store.fetchDriveBackupText}
+      onSignOut={store.signOut}
+      onOpenAuditLog={() => setTab('audit')}
+      onToast={notify}
+    />
+  )
+
+  return (
+    <CurrencyProvider currency={activeCurrency}>
+      <AppShell
+        tab={tab}
+        setTab={next => { setTab(next); if (next !== 'customers') setSelectedCustomerId('') }}
+        shop={data.shop}
+        shops={store.shops}
+        onSelectShop={id => { setSelectedCustomerId(''); void store.selectShop(id) }}
+        topSyncBadge={store.topSyncBadge}
+        onNewTransaction={() => openNewTransaction()}
+        onOpenAssistant={() => setVoiceOpen(true)}
+      >
+        {content}
+      </AppShell>
+
+      {addingCustomer && (
+        <AddCustomerModal
+          onSave={async input => {
+            await store.addCustomer(input)
+            notify('تمت إضافة الزبون إلى دفترك')
+          }}
+          onClose={() => setAddingCustomer(false)}
+        />
+      )}
+
+      {editingCustomer && (
+        <AddCustomerModal
+          customer={editingCustomer}
+          onSave={input => {
+            store.updateCustomer(editingCustomer.id, input)
+            notify(`تم تحديث بيانات الزبون ${input.name} في جميع الشاشات`)
+          }}
+          onClose={() => setEditingCustomer(null)}
+        />
+      )}
+
+      {transactionDraft && (
+        <TransactionModal
+          customers={data.customers}
+          products={data.products}
+          transactions={data.transactions}
+          initialCustomerId={transactionDraft.customerId}
+          initialType={transactionDraft.type}
+          initialAmount={transactionDraft.amount}
+          initialNote={transactionDraft.note}
+          initialTransaction={transactionDraft.transaction}
+          initialCashSale={transactionDraft.cashSale}
+          onSave={saveTransaction}
+          onSaveCashSale={input => {
+            store.addCashSale(input)
+            notify('تم تسجيل البيع الكاش وتحديث المخزون')
+          }}
+          onUpdateCashSale={(saleId, input) => {
+            store.updateCashSale(saleId, input)
+            notify('تم تعديل فاتورة الكاش وتحديث المخزون')
+          }}
+          onClose={() => setTransactionDraft(null)}
+        />
+      )}
+
+      {voiceOpen && (
+        <VoiceLedgerModal
+          customers={data.customers}
+          products={data.products}
+          transactions={data.transactions}
+          suppliers={data.suppliers ?? []}
+          supplierTransactions={data.supplierTransactions ?? []}
+          cashSales={data.cashSales ?? []}
+          shopId={data.shop.id}
+          shopName={data.shop.name}
+          onSaveTransaction={saveTransaction}
+          onAddCustomer={async input => {
+            const created = await store.addCustomer(input)
+            notify(`تمت إضافة الزبون ${created.name}`)
+            return created
+          }}
+          onDeleteTransaction={txId => {
+            store.deleteTransaction(txId)
+            notify('تم حذف العملية وتحديث الرصيد')
+          }}
+          onPaySupplier={input => {
+            store.paySupplier(input)
+            notify('تم تسجيل سداد المورد')
+          }}
+          onToggleBlock={(customerId, blocked) => {
+            store.toggleCustomerBlocked(customerId, blocked)
+            notify(blocked ? 'تم حظر الزبون من الدين' : 'تم فك الحظر عن الزبون')
+          }}
+          onOpenDailyReport={() => setTab('report')}
+          onClose={() => setVoiceOpen(false)}
+        />
+      )}
+
+      {(store.syncState === 'error' || store.driveWarning) && (
+        <div className="sync-error" role="status">
+          {store.driveWarning || store.errorMessage || 'تعذّرت المزامنة. بياناتك محفوظة على هذا الجهاز.'}
+        </div>
+      )}
+      {toast && <div className="toast-message" role="status">{toast}</div>}
+    </CurrencyProvider>
+  )
 }
