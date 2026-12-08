@@ -15,6 +15,8 @@ import {
   invoiceBalances,
   isSameLocalDay,
   localDateKey,
+  paymentCashOnly,
+  paymentDiscountOnly,
 } from '../ledger/ledgerEngine'
 import {
   computeDailyReport,
@@ -494,12 +496,8 @@ const buildAccountStatement = (customer: Customer, transactions: Transaction[], 
   }
 
   const payments = ownActive.filter(tx => tx.type === 'payment')
-  const totalDiscounts = payments
-    .filter(tx => tx.note?.includes('خصم'))
-    .reduce((sum, tx) => sum + tx.amount, 0)
-  const totalCashPaid = payments
-    .filter(tx => !tx.note?.includes('خصم'))
-    .reduce((sum, tx) => sum + tx.amount, 0)
+  const totalDiscounts = payments.reduce((sum, tx) => sum + paymentDiscountOnly(tx), 0)
+  const totalCashPaid = payments.reduce((sum, tx) => sum + paymentCashOnly(tx), 0)
 
   const headerLine = `${customer.name}${customer.phone ? ` - ${customer.phone}` : ''}`
   const invoiceBlocks = invoices.map(inv => {

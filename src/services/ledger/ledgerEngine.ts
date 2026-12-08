@@ -1,11 +1,30 @@
 import type { Customer, DateFilterMode, DebtorRatingColor, Product, Transaction, TransactionItem } from '../../types/ledger.types'
+import { normalizeArabicText } from '../customers/customerName'
 
 const DAY_MS = 86400000
+
+export const paymentEffectiveTotal = (tx: Transaction): number =>
+  tx.type === 'payment' ? tx.amount + (tx.discountAmount ?? 0) : 0
+
+export const paymentCashOnly = (tx: Transaction): number => {
+  if (tx.type !== 'payment') return 0
+  if (tx.paymentKind === 'discount') return 0
+  if ((tx.discountAmount ?? 0) > 0 && tx.amount === 0) return 0
+  if (tx.discountAmount === undefined && tx.note?.includes('خصم')) return 0
+  return tx.amount
+}
+
+export const paymentDiscountOnly = (tx: Transaction): number => {
+  if (tx.type !== 'payment') return 0
+  if ((tx.discountAmount ?? 0) > 0) return tx.discountAmount ?? 0
+  if (tx.paymentKind === 'discount' || tx.note?.includes('خصم')) return tx.amount
+  return 0
+}
 
 export const customerBalance = (customer: Customer, transactions: Transaction[]) => {
   const own = transactions.filter(tx => tx.customerId === customer.id && (!customer.cycleStartedAt || tx.createdAt > customer.cycleStartedAt))
   const debt = customer.openingBalance + own.filter(tx => tx.type === 'debt').reduce((sum, tx) => sum + tx.amount, 0)
-  const paid = own.filter(tx => tx.type === 'payment').reduce((sum, tx) => sum + tx.amount, 0)
+  const paid = own.filter(tx => tx.type === 'payment').reduce((sum, tx) => sum + paymentEffectiveTotal(tx), 0)
   return { debt, paid, remaining: Math.max(0, debt - paid), netPaid: paid }
 }
 
@@ -34,6 +53,75 @@ export const checkCreditLimit = (customer: Customer, transactions: Transaction[]
 export const transactionAmount = (items: TransactionItem[], fallbackAmount?: number) =>
   items.length ? items.reduce((sum, item) => sum + item.total, 0) : fallbackAmount ?? 0
 
+export interface StockAdjustmentPreview {
+  productId: string
+  productName: string
+  unit: string
+  beforeStock: number
+  afterStock: number
+  delta: number
+}
+
+export const computeNetStockDiffs = (
+  products: Product[],
+  oldItems: TransactionItem[],
+  newItems: TransactionItem[],
+): StockAdjustmentPreview[] => {
+  const deltas = new Map<string, number>()
+
+  const resolveProduct = (item: TransactionItem): Product | undefined =>
+    (item.productId ? products.find(p => p.id === item.productId) : undefined)
+    ?? products.find(p => normalizeArabicText(p.name) === normalizeArabicText(item.productName))
+
+  // Reverse old items (+qty), apply new items (-qty)
+  for (const item of oldItems) {
+    const matched = resolveProduct(item)
+    if (matched && matched.stock !== undefined) {
+      deltas.set(matched.id, (deltas.get(matched.id) ?? 0) + item.qty)
+    }
+  }
+  for (const item of newItems) {
+    const matched = resolveProduct(item)
+    if (matched && matched.stock !== undefined) {
+      deltas.set(matched.id, (deltas.get(matched.id) ?? 0) - item.qty)
+    }
+  }
+
+  const previews: StockAdjustmentPreview[] = []
+  for (const [productId, delta] of deltas.entries()) {
+    const roundedDelta = Math.round(delta * 100) / 100
+    if (Math.abs(roundedDelta) < 0.001) continue
+    const product = products.find(p => p.id === productId)
+    if (!product || product.stock === undefined) continue
+    const nextStock = Math.max(0, Math.round((product.stock + roundedDelta) * 100) / 100)
+    previews.push({
+      productId: product.id,
+      productName: product.name,
+      unit: product.unit,
+      beforeStock: product.stock,
+      afterStock: nextStock,
+      delta: roundedDelta,
+    })
+  }
+  return previews
+}
+
+export const applyNetStockDiffs = (
+  products: Product[],
+  oldItems: TransactionItem[],
+  newItems: TransactionItem[],
+  now: string,
+): Product[] => {
+  const diffs = computeNetStockDiffs(products, oldItems, newItems)
+  if (!diffs.length) return products
+  const map = new Map(diffs.map(d => [d.productId, d.afterStock]))
+  return products.map(product => {
+    const afterStock = map.get(product.id)
+    if (afterStock === undefined) return product
+    return { ...product, stock: afterStock, updatedAt: now }
+  })
+}
+
 export const invoiceBalances = (transactions: Transaction[]) => {
   const invoices = transactions.filter(transaction => transaction.type === 'debt')
   const remaining = new Map(invoices.map(invoice => [invoice.id, invoice.amount]))
@@ -49,14 +137,15 @@ export const invoiceBalances = (transactions: Transaction[]) => {
   }
 
   for (const payment of payments) {
+    const effectiveAmount = paymentEffectiveTotal(payment)
     if (payment.invoiceId) {
       const due = remaining.get(payment.invoiceId)
       const invoice = invoices.find(item => item.id === payment.invoiceId)
-      if (due !== undefined && invoice) applyPayment(invoice, payment, Math.min(Math.max(0, due), payment.amount))
+      if (due !== undefined && invoice) applyPayment(invoice, payment, Math.min(Math.max(0, due), effectiveAmount))
       continue
     }
 
-    let unallocated = payment.amount
+    let unallocated = effectiveAmount
     const oldestInvoices = [...invoices]
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
     for (const invoice of oldestInvoices) {
@@ -97,7 +186,6 @@ export const getDebtorRating = (customer: Customer, transactions: Transaction[],
       ? (customer.cycleStartedAt ?? customer.createdAt)
       : undefined
 
-  // Average days taken from debt to payment across settled/partially settled invoices
   let delayDaysSum = 0
   let delayCount = 0
   for (const summary of summaries) {
@@ -206,7 +294,7 @@ export const computeDashboardMetrics = (customers: Customer[], transactions: Tra
     .reduce((sum, tx) => sum + tx.amount, 0)
   const monthPaid = transactions
     .filter(tx => tx.type === 'payment' && isInCurrentMonth(tx.createdAt, now))
-    .reduce((sum, tx) => sum + tx.amount, 0)
+    .reduce((sum, tx) => sum + paymentCashOnly(tx), 0)
 
   let totalRemaining = 0
   const overdue30: OverdueDebtorInfo[] = []

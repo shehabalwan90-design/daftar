@@ -1,16 +1,44 @@
 export type ShopType = 'grocery' | 'pharmacy' | 'hospital' | 'cafeteria' | 'clothing' | 'mobile' | 'building' | 'produce' | 'other'
 export type CycleFrequency = 'weekly' | 'monthly'
 export type TransactionType = 'debt' | 'payment'
+export type InvoiceStatus = 'paid' | 'partial' | 'unpaid'
 export type CurrencyCode = 'YER' | 'SAR' | 'USD'
 export type DebtorRatingColor = 'green' | 'yellow' | 'red'
 export type DateFilterMode = 'all' | 'today' | 'week' | 'month' | 'custom'
-export type AppTab = 'home' | 'customers' | 'products' | 'suppliers' | 'blocked' | 'report' | 'collections' | 'portal' | 'settings'
+export type AppTab =
+  | 'home'
+  | 'customers'
+  | 'products'
+  | 'suppliers'
+  | 'blocked'
+  | 'report'
+  | 'collections'
+  | 'import'
+  | 'analytics'
+  | 'audit'
+  | 'portal'
+  | 'settings'
+
+export interface UserAccount {
+  id: string
+  authProvider: 'phone' | 'google'
+  phone?: string
+  email?: string
+  ownerName: string
+  passwordHash?: string
+  passwordSalt?: string
+  googleSub?: string
+  supabaseUserId?: string
+  createdAt: string
+  updatedAt: string
+}
 
 export interface Shop {
   id: string
   name: string
   ownerName: string
   phone: string
+  email?: string
   type: ShopType
   customType?: string
   currency?: CurrencyCode
@@ -68,6 +96,8 @@ export interface Transaction {
   invoiceId?: string
   items: TransactionItem[]
   amount: number
+  discountAmount?: number
+  paymentKind?: 'payment' | 'discount'
   note?: string
   createdAt: string
   updatedAt: string
@@ -100,6 +130,7 @@ export interface SupplierTransaction {
   supplierId: string
   type: 'debt' | 'payment'
   amount: number
+  items?: TransactionItem[]
   itemsDescription?: string
   note?: string
   createdAt: string
@@ -109,11 +140,48 @@ export interface SupplierTransaction {
 export interface CashSale {
   id: string
   shopId: string
+  customerId?: string
+  customerName?: string
   items: TransactionItem[]
   amount: number
   note?: string
   createdAt: string
   updatedAt: string
+}
+
+export interface AuditChangeField {
+  field: string
+  oldValue: string
+  newValue: string
+}
+
+export interface AuditLogEntry {
+  id: string
+  shopId: string
+  entityType: 'customer' | 'invoice' | 'payment' | 'product' | 'supplier' | 'supplier_tx' | 'cash_sale' | 'shop' | 'import' | 'backup'
+  entityId: string
+  action: 'create' | 'edit' | 'delete' | 'block' | 'unblock' | 'import' | 'restore'
+  summary: string
+  changes: AuditChangeField[]
+  createdAt: string
+}
+
+export interface BeforeAfterDiff {
+  label: string
+  before: string
+  after: string
+}
+
+export interface GoogleDriveLinkState {
+  linked: boolean
+  email?: string
+  displayName?: string
+  accessToken?: string
+  expiresAt?: number
+  tokenExpired?: boolean
+  lastSyncAt?: string
+  folderId?: string
+  folderName?: string
 }
 
 export interface ShopData {
@@ -125,6 +193,7 @@ export interface ShopData {
   suppliers?: Supplier[]
   supplierTransactions?: SupplierTransaction[]
   cashSales?: CashSale[]
+  auditLogs?: AuditLogEntry[]
 }
 
 export interface VoiceParseResult {
