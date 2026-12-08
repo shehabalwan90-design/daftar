@@ -27,13 +27,14 @@ import {
 } from '../../services/import/importEngine'
 import { parseSpreadsheetBuffer, type ParsedTableData } from '../../services/import/spreadsheetParser'
 import {
+  createDriveFolder,
   downloadDriveFileBuffer,
-  formatFileSize,
-  listDriveImportFiles,
+  type DriveFolderEntry,
   type DriveImportFileEntry,
 } from '../../services/drive/googleDriveService'
+import { DriveImportBrowserModal } from '../drive/DriveFolderPickerModal'
 import { invoicePdfBlob, printDocumentElement } from '../../services/invoices/invoicePdf'
-import { Modal, useCurrency, useMoney } from '../shared'
+import { useCurrency, useMoney } from '../shared'
 
 const analyzerRoleOptions: Array<{ id: MappedColumnRole; label: string }> = [
   { id: 'ignore', label: 'تجاهل هذا العمود' },
@@ -49,11 +50,13 @@ export const DataAnalysisView = ({
   data,
   driveState,
   onConnectDrive,
+  onAdoptSyncFolder,
   onToast,
 }: {
   data: ShopData
   driveState: GoogleDriveLinkState
-  onConnectDrive: () => Promise<GoogleDriveLinkState>
+  onConnectDrive: (options?: { fullDriveAccess?: boolean; skipFolderPrompt?: boolean }) => Promise<GoogleDriveLinkState>
+  onAdoptSyncFolder: (folder: { id: string; name: string }) => void
   onToast: (message: string) => void
 }) => {
   const fmt = useMoney()
@@ -68,7 +71,6 @@ export const DataAnalysisView = ({
   const [externalEntries, setExternalEntries] = useState<AnalyzerEntry[]>([])
   const [confirmedMerges, setConfirmedMerges] = useState<Record<string, boolean>>({})
   const [driveModalOpen, setDriveModalOpen] = useState(false)
-  const [driveFiles, setDriveFiles] = useState<DriveImportFileEntry[]>([])
   const [busy, setBusy] = useState(false)
   const [busyPdf, setBusyPdf] = useState(false)
   const [error, setError] = useState('')
@@ -107,15 +109,12 @@ export const DataAnalysisView = ({
     setBusy(true)
     setError('')
     try {
-      let activeDrive = driveState
-      if (!activeDrive.linked || activeDrive.tokenExpired || !activeDrive.accessToken) {
-        activeDrive = await onConnectDrive()
+      if (!driveState.linked || driveState.tokenExpired || !driveState.accessToken) {
+        await onConnectDrive({ skipFolderPrompt: true })
       }
-      const files = await listDriveImportFiles(activeDrive)
-      setDriveFiles(files)
       setDriveModalOpen(true)
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'تعذّرت قراءة ملفات Drive')
+      setError(issue instanceof Error ? issue.message : 'تعذّر الاتصال بـ Google Drive')
     } finally {
       setBusy(false)
     }
@@ -512,33 +511,20 @@ export const DataAnalysisView = ({
       </section>
 
       {driveModalOpen && (
-        <Modal title="اختر ملفاً من Google Drive للتحليل" onClose={() => setDriveModalOpen(false)} wide>
-          <div className="form-stack">
-            {driveFiles.length ? (
-              <div className="drive-backup-list">
-                {driveFiles.map(file => (
-                  <div key={file.id} className="drive-backup-row">
-                    <div>
-                      <strong dir="ltr">{file.name}</strong>
-                      <small>{file.folderName} • {formatFileSize(file.size)}</small>
-                    </div>
-                    <button type="button" className="button button-primary tiny-btn" disabled={busy} onClick={() => void handlePickDrive(file)}>
-                      اختيار وتحليل
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="empty-state compact">
-                <FolderOpen size={28} />
-                <strong>لا توجد ملفات .csv أو .xlsx أو .json في Drive</strong>
-              </div>
-            )}
-            <div className="modal-actions">
-              <button type="button" className="button button-quiet" onClick={() => setDriveModalOpen(false)}>إغلاق</button>
-            </div>
-          </div>
-        </Modal>
+        <DriveImportBrowserModal
+          title="اختر ملفاً من Google Drive للتحليل"
+          actionLabel="اختيار وتحليل"
+          currentSyncFolderId={data.shop.driveFolderId ?? driveState.folderId}
+          driveState={driveState}
+          onSelectFile={handlePickDrive}
+          onAdoptSyncFolder={folder => {
+            onAdoptSyncFolder(folder)
+            onToast(`تم اعتماد «${folder.name}» كمجلد المزامنة الحالي`)
+          }}
+          onCreateFolder={(name: string): Promise<DriveFolderEntry> => createDriveFolder(driveState, name)}
+          onRequestFullDriveAccess={() => onConnectDrive({ fullDriveAccess: true, skipFolderPrompt: true })}
+          onClose={() => setDriveModalOpen(false)}
+        />
       )}
     </div>
   )

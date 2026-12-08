@@ -738,3 +738,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .analysis-kpi-grid { grid-template-columns: 1fr !important; }
   .invoice-item-edit-row { grid-template-columns: 1fr 1fr; }
 }
+
+.drive-folder-status-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px; border: 1px solid #e2e8f0; border-radius: 12px; background: #f8fafc; }
+.drive-folder-meta { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.drive-folder-meta strong, .drive-folder-meta small { display: block; }
+.drive-folder-meta small { color: #64748b; font-size: 10px; margin-top: 2px; }
+.drive-backup-row.selected-folder { border-color: #10b981; background: #ecfdf5; }
+.drive-create-folder-box { display: grid; gap: 10px; padding: 12px; border: 1px solid #cbd5e1; border-radius: 11px; background: #f8fafc; }

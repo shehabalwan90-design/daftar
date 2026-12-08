@@ -15,6 +15,7 @@ import { ImportAccountsView } from './components/import/ImportAccountsView'
 import { DataAnalysisView } from './components/analytics/DataAnalysisView'
 import { AuditLogView } from './components/audit/AuditLogView'
 import { SettingsView } from './components/settings/SettingsView'
+import { DriveFolderPickerModal, DriveMissingFolderModal } from './components/drive/DriveFolderPickerModal'
 import { VoiceLedgerModal } from './components/voice/VoiceLedgerModal'
 import { CurrencyProvider } from './components/shared'
 import { useDaftarStore } from './hooks/useDaftarStore'
@@ -297,7 +298,9 @@ export default function App() {
       customers={data.customers}
       suppliers={data.suppliers ?? []}
       driveState={store.driveState}
+      currentSyncFolderId={data.shop.driveFolderId ?? store.driveState.folderId}
       onConnectDrive={store.connectDrive}
+      onAdoptSyncFolder={store.setDriveSyncFolder}
       onExecuteImport={store.applyAccountImport}
       onToast={notify}
     />
@@ -306,6 +309,7 @@ export default function App() {
       data={data}
       driveState={store.driveState}
       onConnectDrive={store.connectDrive}
+      onAdoptSyncFolder={store.setDriveSyncFolder}
       onToast={notify}
     />
   ) : tab === 'audit' ? (
@@ -329,6 +333,7 @@ export default function App() {
       onResetDemoData={store.resetShopToEmpty}
       onConnectDrive={store.connectDrive}
       onDisconnectDrive={store.disconnectDrive}
+      onOpenDriveFolderPicker={store.openDriveFolderPicker}
       onUploadDriveNow={store.uploadDriveNow}
       onFetchDriveBackups={store.fetchDriveBackups}
       onFetchDriveBackupText={store.fetchDriveBackupText}
@@ -428,6 +433,40 @@ export default function App() {
           }}
           onOpenDailyReport={() => setTab('report')}
           onClose={() => setVoiceOpen(false)}
+        />
+      )}
+
+      {store.driveFolderSelectionRequired && store.driveState.linked && (
+        <DriveFolderPickerModal
+          currentFolderId={data.shop.driveFolderId ?? store.driveState.folderId}
+          driveState={store.driveState}
+          onFetchFolders={store.fetchDriveFolders}
+          onSelectFolder={folder => {
+            store.setDriveSyncFolder(folder)
+            notify(`تم اختيار مجلد المزامنة: ${folder.name}`)
+          }}
+          onCreateFolder={async folderName => {
+            const created = await store.createAndSelectDriveFolder(folderName)
+            notify(`تم إنشاء واختيار مجلد المزامنة: ${created.name}`)
+            return created
+          }}
+          onRequestFullDriveAccess={() => store.connectDrive({ fullDriveAccess: true, skipFolderPrompt: true })}
+          onClose={store.dismissDriveFolderPicker}
+        />
+      )}
+
+      {store.driveFolderMissing && (
+        <DriveMissingFolderModal
+          missingFolder={store.driveFolderMissing}
+          onCreateNewFolder={async folderName => {
+            const created = await store.createAndSelectDriveFolder(folderName)
+            notify(`تم إنشاء مجلد جديد للمزامنة: ${created.name}`)
+          }}
+          onChooseOtherFolder={() => {
+            store.dismissDriveMissingFolder()
+            store.openDriveFolderPicker()
+          }}
+          onClose={store.dismissDriveMissingFolder}
         />
       )}
 

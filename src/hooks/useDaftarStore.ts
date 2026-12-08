@@ -25,16 +25,21 @@ import {
 } from '../services/storage/backupService'
 import {
   connectGoogleDriveAccount,
+  createDriveFolder,
   disconnectGoogleDriveAccount,
   downloadDriveFileText,
+  DriveFolderMissingError,
+  DriveFolderNotSelectedError,
   DriveTokenExpiredError,
   listDriveBackups,
+  listDriveFolders,
   readDriveLinkState,
   readDriveQueueState,
   uploadShopBackupToDrive,
   writeDriveLinkState,
   writeDriveQueueState,
   type DriveBackupEntry,
+  type DriveFolderEntry,
 } from '../services/drive/googleDriveService'
 import { executeAccountImport, type ImportedRowRecord } from '../services/import/importEngine'
 import { isValidCustomerName, normalizeArabicText } from '../services/customers/customerName'
@@ -108,6 +113,8 @@ export const useDaftarStore = () => {
   const [driveSyncing, setDriveSyncing] = useState(false)
   const [drivePending, setDrivePending] = useState(false)
   const [driveWarning, setDriveWarning] = useState('')
+  const [driveFolderSelectionRequired, setDriveFolderSelectionRequired] = useState(false)
+  const [driveFolderMissing, setDriveFolderMissing] = useState<{ folderId: string; folderName: string } | null>(null)
 
   const dataRef = useRef<ShopData | null>(null)
   const driveStateRef = useRef<GoogleDriveLinkState>(driveState)
@@ -272,15 +279,26 @@ export const useDaftarStore = () => {
       setDriveState({ linked: false })
       setDrivePending(false)
       setDriveWarning('')
+      setDriveFolderSelectionRequired(false)
+      setDriveFolderMissing(null)
       return
     }
     const shopId = data.shop.id
     const link = readDriveLinkState(shopId)
+    const mergedLink: GoogleDriveLinkState = link.linked
+      ? {
+          ...link,
+          folderId: data.shop.driveFolderId ?? link.folderId,
+          folderName: data.shop.driveFolderName ?? link.folderName,
+        }
+      : { linked: false }
     const queue = readDriveQueueState(shopId)
-    setDriveState(link)
+    setDriveState(mergedLink)
     setDrivePending(Boolean(queue?.dirty))
-    setDriveWarning(link.linked && link.tokenExpired ? 'انتهت صلاحية ربط Google Drive، يرجى إعادة الربط' : '')
-  }, [data?.shop.id])
+    setDriveWarning(mergedLink.linked && mergedLink.tokenExpired ? 'انتهت صلاحية ربط Google Drive، يرجى إعادة الربط' : '')
+    setDriveFolderSelectionRequired(false)
+    setDriveFolderMissing(null)
+  }, [data?.shop.id, data?.shop.driveFolderId, data?.shop.driveFolderName])
 
   // Persist ShopData to IndexedDB whenever data changes
   useEffect(() => {
@@ -352,10 +370,13 @@ export const useDaftarStore = () => {
     }
   }, [account, data, isOnline, ready, startupError])
 
-  // Execute Google Drive upload safely (never crashes app on expired token)
-  const performDriveBackupUpload = useCallback(async (snapshot?: ShopData): Promise<boolean> => {
+  // Execute Google Drive upload safely (never crashes app on expired token or missing folder)
+  const performDriveBackupUpload = useCallback(async (
+    snapshot?: ShopData,
+    overrideDriveState?: GoogleDriveLinkState,
+  ): Promise<boolean> => {
     const targetData = snapshot ?? dataRef.current
-    const currentDrive = driveStateRef.current
+    const currentDrive = overrideDriveState ?? driveStateRef.current
     if (!targetData || !currentDrive.linked) return false
     if (!navigator.onLine) {
       setDrivePending(true)
@@ -368,6 +389,11 @@ export const useDaftarStore = () => {
       setDriveWarning('انتهت صلاحية ربط Google Drive، يرجى إعادة الربط في الإعدادات للمتابعة.')
       return false
     }
+    if (!(targetData.shop.driveFolderId || currentDrive.folderId)) {
+      setDriveFolderSelectionRequired(true)
+      setDrivePending(true)
+      return false
+    }
 
     setDriveSyncing(true)
     try {
@@ -375,6 +401,7 @@ export const useDaftarStore = () => {
       setDriveState(nextState)
       setDrivePending(false)
       setDriveWarning('')
+      setDriveFolderMissing(null)
       return true
     } catch (issue) {
       if (issue instanceof DriveTokenExpiredError) {
@@ -382,6 +409,13 @@ export const useDaftarStore = () => {
         writeDriveLinkState(targetData.shop.id, expiredState)
         setDriveState(expiredState)
         setDriveWarning(issue.message)
+      } else if (issue instanceof DriveFolderNotSelectedError) {
+        setDriveFolderSelectionRequired(true)
+        setDrivePending(true)
+      } else if (issue instanceof DriveFolderMissingError) {
+        setDriveFolderMissing({ folderId: issue.folderId, folderName: issue.folderName })
+        setDriveWarning(issue.message)
+        setDrivePending(true)
       } else {
         setDriveWarning(issue instanceof Error ? issue.message : 'تعذّر رفع النسخة إلى Google Drive، ستُعاد المحاولة عند توفر الاتصال.')
         setDrivePending(true)
@@ -502,6 +536,8 @@ export const useDaftarStore = () => {
     setDriveState({ linked: false })
     setDrivePending(false)
     setDriveWarning('')
+    setDriveFolderSelectionRequired(false)
+    setDriveFolderMissing(null)
   }, [])
 
   // --- Shop selection & Settings ---
@@ -1564,18 +1600,99 @@ export const useDaftarStore = () => {
   }, [data, scheduleDriveAutoSync])
 
   // --- Google Drive Actions (Section 4) ---
-  const connectDrive = useCallback(async () => {
+  const setDriveSyncFolder = useCallback((folder: { id: string; name: string }) => {
+    const current = dataRef.current
+    if (!current) return
+    const now = new Date().toISOString()
+    const prevFolderName = current.shop.driveFolderName ?? 'غير محدد'
+    const updatedShop: Shop = {
+      ...current.shop,
+      driveFolderId: folder.id,
+      driveFolderName: folder.name,
+      updatedAt: now,
+    }
+    const audit = createAuditEntry(
+      current.shop.id,
+      'shop',
+      updatedShop.id,
+      'edit',
+      `اختيار مجلد Google Drive للمزامنة: ${folder.name}`,
+      [{ field: 'مجلد Drive', oldValue: prevFolderName, newValue: folder.name }],
+      now,
+    )
+    const nextSnapshot: ShopData = {
+      ...current,
+      shop: updatedShop,
+      auditLogs: [audit, ...(current.auditLogs ?? [])],
+    }
+    setShops(list => list.map(s => s.id === updatedShop.id ? updatedShop : s))
+    setData(nextSnapshot)
+    dataRef.current = nextSnapshot
+
+    const nextDrive: GoogleDriveLinkState = {
+      ...driveStateRef.current,
+      folderId: folder.id,
+      folderName: folder.name,
+    }
+    writeDriveLinkState(current.shop.id, nextDrive)
+    driveStateRef.current = nextDrive
+    setDriveState(nextDrive)
+    setDriveFolderSelectionRequired(false)
+    setDriveFolderMissing(null)
+    setDriveWarning('')
+
+    const queue = readDriveQueueState(current.shop.id)
+    if (queue?.dirty && navigator.onLine && nextDrive.linked && nextDrive.accessToken && !nextDrive.tokenExpired) {
+      void performDriveBackupUpload(nextSnapshot, nextDrive)
+    }
+  }, [performDriveBackupUpload])
+
+  const createAndSelectDriveFolder = useCallback(async (folderName: string): Promise<DriveFolderEntry> => {
+    const created = await createDriveFolder(driveStateRef.current, folderName)
+    setDriveSyncFolder({ id: created.id, name: created.name })
+    return created
+  }, [setDriveSyncFolder])
+
+  const fetchDriveFolders = useCallback(async (): Promise<DriveFolderEntry[]> => {
+    if (!data) return []
+    try {
+      return await listDriveFolders(driveStateRef.current)
+    } catch (issue) {
+      if (issue instanceof DriveTokenExpiredError) {
+        const expired = { ...driveStateRef.current, accessToken: undefined, tokenExpired: true }
+        writeDriveLinkState(data.shop.id, expired)
+        setDriveState(expired)
+        setDriveWarning(issue.message)
+      }
+      throw issue
+    }
+  }, [data])
+
+  const connectDrive = useCallback(async (options?: { fullDriveAccess?: boolean; skipFolderPrompt?: boolean }) => {
     if (!data) throw new Error('لا يوجد محل نشط.')
-    const nextState = await connectGoogleDriveAccount(data.shop.id, driveState)
+    const baseState: GoogleDriveLinkState = {
+      ...driveStateRef.current,
+      folderId: data.shop.driveFolderId ?? driveStateRef.current.folderId,
+      folderName: data.shop.driveFolderName ?? driveStateRef.current.folderName,
+    }
+    const nextState = await connectGoogleDriveAccount(data.shop.id, baseState, options)
+    driveStateRef.current = nextState
     setDriveState(nextState)
     setDriveWarning('')
-    // If there are queued offline operations, flush immediately
+
+    const hasChosenFolder = Boolean(data.shop.driveFolderId || nextState.folderId)
+    if (!hasChosenFolder && !options?.skipFolderPrompt) {
+      setDriveFolderSelectionRequired(true)
+      return nextState
+    }
+
+    // If folder is already selected and there are queued offline operations, flush immediately
     const queue = readDriveQueueState(data.shop.id)
-    if (queue?.dirty && navigator.onLine) {
-      await performDriveBackupUpload(data)
+    if (hasChosenFolder && queue?.dirty && navigator.onLine) {
+      await performDriveBackupUpload(data, nextState)
     }
     return nextState
-  }, [data, driveState, performDriveBackupUpload])
+  }, [data, performDriveBackupUpload])
 
   const disconnectDrive = useCallback(() => {
     if (!data) return
@@ -1583,6 +1700,8 @@ export const useDaftarStore = () => {
     setDriveState(empty)
     setDrivePending(false)
     setDriveWarning('')
+    setDriveFolderSelectionRequired(false)
+    setDriveFolderMissing(null)
   }, [data, driveState])
 
   const uploadDriveNow = useCallback(async () => {
@@ -1591,12 +1710,17 @@ export const useDaftarStore = () => {
     if (driveState.tokenExpired || !driveState.accessToken) {
       throw new DriveTokenExpiredError()
     }
+    if (!(data.shop.driveFolderId || driveState.folderId)) {
+      setDriveFolderSelectionRequired(true)
+      throw new DriveFolderNotSelectedError()
+    }
     setDriveSyncing(true)
     try {
       const res = await uploadShopBackupToDrive(data, driveState)
       setDriveState(res.nextState)
       setDrivePending(false)
       setDriveWarning('')
+      setDriveFolderMissing(null)
       return res
     } catch (issue) {
       if (issue instanceof DriveTokenExpiredError) {
@@ -1604,6 +1728,11 @@ export const useDaftarStore = () => {
         writeDriveLinkState(data.shop.id, expired)
         setDriveState(expired)
         setDriveWarning(issue.message)
+      } else if (issue instanceof DriveFolderMissingError) {
+        setDriveFolderMissing({ folderId: issue.folderId, folderName: issue.folderName })
+        setDriveWarning(issue.message)
+      } else if (issue instanceof DriveFolderNotSelectedError) {
+        setDriveFolderSelectionRequired(true)
       }
       throw issue
     } finally {
@@ -1613,13 +1742,22 @@ export const useDaftarStore = () => {
 
   const fetchDriveBackups = useCallback(async (): Promise<DriveBackupEntry[]> => {
     if (!data) return []
+    const folderId = data.shop.driveFolderId ?? driveState.folderId
+    const folderName = data.shop.driveFolderName ?? driveState.folderName
+    if (!folderId) {
+      setDriveFolderSelectionRequired(true)
+      throw new DriveFolderNotSelectedError()
+    }
     try {
-      return await listDriveBackups(driveState)
+      return await listDriveBackups(driveState, folderId, folderName)
     } catch (issue) {
       if (issue instanceof DriveTokenExpiredError) {
         const expired = { ...driveState, accessToken: undefined, tokenExpired: true }
         writeDriveLinkState(data.shop.id, expired)
         setDriveState(expired)
+        setDriveWarning(issue.message)
+      } else if (issue instanceof DriveFolderMissingError) {
+        setDriveFolderMissing({ folderId: issue.folderId, folderName: issue.folderName })
         setDriveWarning(issue.message)
       }
       throw issue
@@ -1679,6 +1817,8 @@ export const useDaftarStore = () => {
     driveSyncing,
     drivePending,
     driveWarning,
+    driveFolderSelectionRequired,
+    driveFolderMissing,
     totals,
     dashboardMetrics,
     signUpWithPhone,
@@ -1695,6 +1835,12 @@ export const useDaftarStore = () => {
     applyAccountImport,
     connectDrive,
     disconnectDrive,
+    setDriveSyncFolder,
+    createAndSelectDriveFolder,
+    fetchDriveFolders,
+    openDriveFolderPicker: () => setDriveFolderSelectionRequired(true),
+    dismissDriveFolderPicker: () => setDriveFolderSelectionRequired(false),
+    dismissDriveMissingFolder: () => setDriveFolderMissing(null),
     uploadDriveNow,
     fetchDriveBackups,
     fetchDriveBackupText,

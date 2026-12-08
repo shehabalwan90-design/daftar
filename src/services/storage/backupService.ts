@@ -161,6 +161,8 @@ export const parseBackupFile = (rawText: string, targetShop: Shop): ParsedBackup
     type: sourceShopRecord?.type ?? targetShop.type,
     customType: sourceShopRecord?.customType ?? targetShop.customType,
     currency: sourceShopRecord?.currency ?? targetShop.currency ?? 'YER',
+    driveFolderId: targetShop.driveFolderId ?? sourceShopRecord?.driveFolderId,
+    driveFolderName: targetShop.driveFolderName ?? sourceShopRecord?.driveFolderName,
     ownerId: targetShop.ownerId,
     updatedAt: now,
   }

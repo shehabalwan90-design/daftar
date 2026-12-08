@@ -43,6 +43,8 @@ export interface Shop {
   customType?: string
   currency?: CurrencyCode
   ownerId?: string
+  driveFolderId?: string
+  driveFolderName?: string
   createdAt: string
   updatedAt: string
 }

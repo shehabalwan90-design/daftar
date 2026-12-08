@@ -374,8 +374,15 @@ export const localStorageRepo = {
     const localTime = local ? recordTimestamp(local) : undefined
     const remoteTime = recordTimestamp(record)
     if (!localTime || remoteTime > localTime) {
-      if (table === 'shops' && local && 'currency' in local && !('currency' in record && record.currency)) {
-        await db.shops.put({ ...(record as Shop), currency: (local as Shop).currency })
+      if (table === 'shops' && local && 'currency' in local) {
+        const localShop = local as Shop
+        const remoteShop = record as Shop
+        await db.shops.put({
+          ...remoteShop,
+          currency: remoteShop.currency ?? localShop.currency,
+          driveFolderId: remoteShop.driveFolderId ?? localShop.driveFolderId,
+          driveFolderName: remoteShop.driveFolderName ?? localShop.driveFolderName,
+        })
         return
       }
       await syncTables[table].put(record)

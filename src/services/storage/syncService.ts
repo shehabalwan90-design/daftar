@@ -71,6 +71,8 @@ const toCloudRow = (table: SyncTableName, record: AnyRecord, userId: string): Re
       type: shop.type,
       custom_type: shop.customType ?? null,
       currency: shop.currency ?? 'YER',
+      drive_folder_id: shop.driveFolderId ?? null,
+      drive_folder_name: shop.driveFolderName ?? null,
       created_at: shop.createdAt,
       updated_at: shop.updatedAt,
     }
@@ -207,6 +209,8 @@ const fromCloudRow = (table: SyncTableName, row: Record<string, unknown>): AnyRe
       type: row.type as Shop['type'],
       customType: typeof row.custom_type === 'string' ? row.custom_type : undefined,
       currency: (typeof row.currency === 'string' ? row.currency : 'YER') as Shop['currency'],
+      driveFolderId: typeof row.drive_folder_id === 'string' ? row.drive_folder_id : undefined,
+      driveFolderName: typeof row.drive_folder_name === 'string' ? row.drive_folder_name : undefined,
       createdAt: row.created_at as string,
       updatedAt: row.updated_at as string,
     }
