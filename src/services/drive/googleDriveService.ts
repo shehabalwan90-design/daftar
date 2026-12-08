@@ -1,7 +1,8 @@
 import type { GoogleDriveLinkState, ShopData } from '../../types/ledger.types'
 import { buildBackupPayload, formatBackupTimestampFileName } from '../storage/backupService'
 
-const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
+const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
+const GOOGLE_DRIVE_FULL_SCOPE = 'https://www.googleapis.com/auth/drive'
 const GOOGLE_CLIENT_ID_KEY = 'daftar-google-client-id'
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client'
 
@@ -10,6 +11,32 @@ export class DriveTokenExpiredError extends Error {
     super(message)
     this.name = 'DriveTokenExpiredError'
   }
+}
+
+export class DriveFolderNotSelectedError extends Error {
+  constructor(message = 'لم يتم اختيار مجلد المزامنة في Google Drive بعد.') {
+    super(message)
+    this.name = 'DriveFolderNotSelectedError'
+  }
+}
+
+export class DriveFolderMissingError extends Error {
+  folderId: string
+  folderName: string
+
+  constructor(folderId: string, folderName: string) {
+    super(`المجلد المختار «${folderName || folderId}» غير موجود أو تم حذفه في Google Drive.`)
+    this.name = 'DriveFolderMissingError'
+    this.folderId = folderId
+    this.folderName = folderName || 'المجلد المختار'
+  }
+}
+
+export interface DriveFolderEntry {
+  id: string
+  name: string
+  modifiedTime: string
+  isRoot?: boolean
 }
 
 export interface DriveBackupEntry {
@@ -25,8 +52,8 @@ export interface DriveImportFileEntry {
   extension: 'csv' | 'xlsx' | 'json'
   size: number
   modifiedTime: string
+  folderId: string
   folderName: string
-  inPriorityFolder: boolean
 }
 
 export interface DriveSyncQueueState {
@@ -150,7 +177,11 @@ const requireActiveToken = (state: GoogleDriveLinkState): string => {
   return state.accessToken
 }
 
-export const connectGoogleDriveAccount = async (shopId: string, existingState?: GoogleDriveLinkState): Promise<GoogleDriveLinkState> => {
+export const connectGoogleDriveAccount = async (
+  shopId: string,
+  existingState?: GoogleDriveLinkState,
+  options?: { fullDriveAccess?: boolean },
+): Promise<GoogleDriveLinkState> => {
   const clientId = getGoogleClientId()
   if (!clientId) {
     throw new Error('أدخل Google Client ID أولاً في إعدادات Google Drive (أو عبر VITE_GOOGLE_CLIENT_ID).')
@@ -165,10 +196,12 @@ export const connectGoogleDriveAccount = async (shopId: string, existingState?: 
     throw new Error('تعذّر تهيئة عميل Google Identity Services.')
   }
 
+  const scope = options?.fullDriveAccess ? GOOGLE_DRIVE_FULL_SCOPE : GOOGLE_DRIVE_FILE_SCOPE
+
   const tokenResult = await new Promise<{ accessToken: string; expiresIn: number }>((resolve, reject) => {
     const tokenClient = oauth2.initTokenClient({
       client_id: clientId,
-      scope: GOOGLE_DRIVE_SCOPE,
+      scope,
       prompt: 'consent',
       callback: response => {
         if (response.error || !response.access_token) {
@@ -225,59 +258,102 @@ export const disconnectGoogleDriveAccount = (shopId: string, state: GoogleDriveL
   return empty
 }
 
-const findFolderByName = async (accessToken: string, name: string): Promise<string | null> => {
-  const q = encodeURIComponent(`mimeType='application/vnd.google-apps.folder' and name='${name}' and trashed=false`)
+export const listDriveFolders = async (state: GoogleDriveLinkState): Promise<DriveFolderEntry[]> => {
+  const accessToken = requireActiveToken(state)
+  const q = encodeURIComponent("mimeType='application/vnd.google-apps.folder' and trashed=false")
   const res = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=5`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=100&fields=files(id,name,modifiedTime)`,
     accessToken,
   )
-  if (!res.ok) throw new Error('تعذّر البحث عن مجلد النسخ الاحتياطي في Google Drive.')
-  const data = (await res.json()) as { files?: Array<{ id: string; name: string }> }
-  return data.files?.[0]?.id ?? null
+  if (!res.ok) {
+    throw new Error('تعذّرت قراءة قائمة المجلدات من Google Drive.')
+  }
+  const data = (await res.json()) as { files?: Array<{ id: string; name: string; modifiedTime?: string }> }
+  return (data.files ?? []).map(item => ({
+    id: item.id,
+    name: item.name,
+    modifiedTime: item.modifiedTime ?? new Date().toISOString(),
+  }))
 }
 
-const createFolder = async (accessToken: string, name: string): Promise<string> => {
-  const res = await driveFetch('https://www.googleapis.com/drive/v3/files?fields=id,name', accessToken, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name,
-      mimeType: 'application/vnd.google-apps.folder',
-    }),
-  })
-  if (!res.ok) throw new Error(`تعذّر إنشاء مجلد ${name} في Google Drive.`)
-  const created = (await res.json()) as { id: string }
-  return created.id
+export const createDriveFolder = async (state: GoogleDriveLinkState, folderName: string): Promise<DriveFolderEntry> => {
+  const accessToken = requireActiveToken(state)
+  const cleanName = folderName.trim()
+  if (!cleanName) {
+    throw new Error('أدخل اسم المجلد الجديد.')
+  }
+  const res = await driveFetch(
+    'https://www.googleapis.com/drive/v3/files?fields=id,name,modifiedTime',
+    accessToken,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: cleanName,
+        mimeType: 'application/vnd.google-apps.folder',
+      }),
+    },
+  )
+  if (!res.ok) {
+    throw new Error(`تعذّر إنشاء مجلد «${cleanName}» في Google Drive.`)
+  }
+  const created = (await res.json()) as { id: string; name: string; modifiedTime?: string }
+  return {
+    id: created.id,
+    name: created.name,
+    modifiedTime: created.modifiedTime ?? new Date().toISOString(),
+  }
 }
 
-export const resolveDriveBackupFolder = async (accessToken: string): Promise<{ folderId: string; folderName: string }> => {
-  const priorityFolderId = await findFolderByName(accessToken, 'xdr_phase3b')
-  if (priorityFolderId) {
-    return { folderId: priorityFolderId, folderName: 'xdr_phase3b' }
+export const verifyDriveFolderExists = async (
+  accessToken: string,
+  folderId: string,
+  folderName: string,
+): Promise<{ id: string; name: string }> => {
+  if (folderId === 'root') {
+    return { id: 'root', name: 'الجذر (My Drive)' }
   }
-  const existingDaftarId = await findFolderByName(accessToken, 'Daftar')
-  if (existingDaftarId) {
-    return { folderId: existingDaftarId, folderName: 'Daftar' }
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=id,name,mimeType,trashed`,
+    accessToken,
+  )
+  if (res.status === 404 || res.status === 403) {
+    throw new DriveFolderMissingError(folderId, folderName)
   }
-  const createdDaftarId = await createFolder(accessToken, 'Daftar')
-  return { folderId: createdDaftarId, folderName: 'Daftar' }
+  if (!res.ok) {
+    throw new Error('تعذّر التحقق من وجود مجلد المزامنة في Google Drive.')
+  }
+  const meta = (await res.json()) as { id: string; name: string; mimeType?: string; trashed?: boolean }
+  if (meta.trashed || meta.mimeType !== 'application/vnd.google-apps.folder') {
+    throw new DriveFolderMissingError(folderId, folderName)
+  }
+  return { id: meta.id, name: meta.name }
 }
 
 export const uploadShopBackupToDrive = async (
   shopData: ShopData,
   state: GoogleDriveLinkState,
-): Promise<{ nextState: GoogleDriveLinkState; fileName: string; folderName: string }> => {
+): Promise<{ nextState: GoogleDriveLinkState; fileName: string; folderId: string; folderName: string }> => {
   const accessToken = requireActiveToken(state)
-  const { folderId, folderName } = await resolveDriveBackupFolder(accessToken)
+  const folderId = shopData.shop.driveFolderId || state.folderId
+  const folderName = shopData.shop.driveFolderName || state.folderName || 'المجلد المختار'
+  if (!folderId) {
+    throw new DriveFolderNotSelectedError()
+  }
+
+  const verified = await verifyDriveFolderExists(accessToken, folderId, folderName)
   const fileName = formatBackupTimestampFileName()
   const payloadText = JSON.stringify(buildBackupPayload(shopData), null, 2)
 
   const boundary = `daftar_boundary_${Date.now()}`
-  const metadata = JSON.stringify({
+  const metadataObj: Record<string, unknown> = {
     name: fileName,
     mimeType: 'application/json',
-    parents: [folderId],
-  })
+  }
+  if (verified.id !== 'root') {
+    metadataObj.parents = [verified.id]
+  }
+  const metadata = JSON.stringify(metadataObj)
 
   const multipartBody = [
     `--${boundary}`,
@@ -301,6 +377,9 @@ export const uploadShopBackupToDrive = async (
     },
   )
 
+  if (uploadRes.status === 404) {
+    throw new DriveFolderMissingError(verified.id, verified.name)
+  }
   if (!uploadRes.ok) {
     throw new Error('تعذّر رفع النسخة الاحتياطية إلى Google Drive.')
   }
@@ -310,26 +389,38 @@ export const uploadShopBackupToDrive = async (
     ...state,
     tokenExpired: false,
     lastSyncAt: syncedAt,
-    folderId,
-    folderName,
+    folderId: verified.id,
+    folderName: verified.name,
   }
   writeDriveLinkState(shopData.shop.id, nextState)
   writeDriveQueueState(shopData.shop.id, null)
-  return { nextState, fileName, folderName }
+  return { nextState, fileName, folderId: verified.id, folderName: verified.name }
 }
 
-export const listDriveBackups = async (state: GoogleDriveLinkState): Promise<DriveBackupEntry[]> => {
+export const listDriveBackups = async (
+  state: GoogleDriveLinkState,
+  targetFolderId?: string,
+  targetFolderName?: string,
+): Promise<DriveBackupEntry[]> => {
   const accessToken = requireActiveToken(state)
-  const q = encodeURIComponent("mimeType='application/json' and trashed=false")
+  const folderId = targetFolderId || state.folderId
+  const folderName = targetFolderName || state.folderName || 'المجلد المختار'
+  if (!folderId) {
+    throw new DriveFolderNotSelectedError()
+  }
+
+  const verified = await verifyDriveFolderExists(accessToken, folderId, folderName)
+  const parentClause = `'${verified.id}' in parents`
+  const q = encodeURIComponent(`${parentClause} and mimeType!='application/vnd.google-apps.folder' and trashed=false`)
   const res = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=15&fields=files(id,name,size,modifiedTime)`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=25&fields=files(id,name,size,modifiedTime)`,
     accessToken,
   )
   if (!res.ok) throw new Error('تعذّرت قراءة قائمة النسخ الاحتياطية من Google Drive.')
   const json = (await res.json()) as { files?: Array<{ id: string; name: string; size?: string; modifiedTime?: string }> }
-  const all = (json.files ?? []).filter(f => f.name.toLowerCase().endsWith('.json'))
-  const preferred = all.filter(f => f.name.startsWith('daftar-backup-'))
-  const result = (preferred.length ? preferred : all).slice(0, 5)
+  const allJson = (json.files ?? []).filter(f => f.name.toLowerCase().endsWith('.json'))
+  const preferred = allJson.filter(f => f.name.startsWith('daftar-backup-'))
+  const result = (preferred.length ? preferred : allJson).slice(0, 5)
   return result.map(item => ({
     id: item.id,
     name: item.name,
@@ -338,30 +429,22 @@ export const listDriveBackups = async (state: GoogleDriveLinkState): Promise<Dri
   }))
 }
 
-export const listDriveImportFiles = async (state: GoogleDriveLinkState): Promise<DriveImportFileEntry[]> => {
+export const listDriveImportFilesInFolder = async (
+  state: GoogleDriveLinkState,
+  folderId: string,
+  folderName: string,
+): Promise<DriveImportFileEntry[]> => {
   const accessToken = requireActiveToken(state)
+  const verified = await verifyDriveFolderExists(accessToken, folderId, folderName)
 
-  const folderQ = encodeURIComponent("mimeType='application/vnd.google-apps.folder' and trashed=false")
-  const folderRes = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${folderQ}&pageSize=100&fields=files(id,name)`,
-    accessToken,
-  )
-  const folderMap = new Map<string, string>()
-  if (folderRes.ok) {
-    const folderData = (await folderRes.json()) as { files?: Array<{ id: string; name: string }> }
-    for (const folder of folderData.files ?? []) {
-      folderMap.set(folder.id, folder.name)
-    }
-  }
-
-  const filesQ = encodeURIComponent("mimeType!='application/vnd.google-apps.folder' and trashed=false")
+  const q = encodeURIComponent(`'${verified.id}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false`)
   const filesRes = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${filesQ}&orderBy=modifiedTime desc&pageSize=100&fields=files(id,name,mimeType,size,modifiedTime,parents)`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=100&fields=files(id,name,mimeType,size,modifiedTime,parents)`,
     accessToken,
   )
-  if (!filesRes.ok) throw new Error('تعذّرت قراءة الملفات من Google Drive.')
+  if (!filesRes.ok) throw new Error('تعذّرت قراءة الملفات من المجلد المختار في Google Drive.')
   const filesJson = (await filesRes.json()) as {
-    files?: Array<{ id: string; name: string; size?: string; modifiedTime?: string; parents?: string[] }>
+    files?: Array<{ id: string; name: string; size?: string; modifiedTime?: string }>
   }
 
   const entries: DriveImportFileEntry[] = []
@@ -375,24 +458,18 @@ export const listDriveImportFiles = async (state: GoogleDriveLinkState): Promise
           ? 'json'
           : null
     if (!ext) continue
-    const parentId = file.parents?.[0]
-    const folderName = (parentId ? folderMap.get(parentId) : undefined) ?? 'الجذر (My Drive)'
-    const inPriorityFolder = folderName === 'xdr_phase3b'
     entries.push({
       id: file.id,
       name: file.name,
       extension: ext,
       size: Number(file.size) || 0,
       modifiedTime: file.modifiedTime ?? new Date().toISOString(),
-      folderName,
-      inPriorityFolder,
+      folderId: verified.id,
+      folderName: verified.name,
     })
   }
 
-  return entries.sort((a, b) => {
-    if (a.inPriorityFolder !== b.inPriorityFolder) return a.inPriorityFolder ? -1 : 1
-    return b.modifiedTime.localeCompare(a.modifiedTime)
-  })
+  return entries
 }
 
 export const downloadDriveFileBuffer = async (fileId: string, state: GoogleDriveLinkState): Promise<ArrayBuffer> => {

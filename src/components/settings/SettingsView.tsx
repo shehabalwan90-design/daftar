@@ -7,6 +7,7 @@ import {
   Coins,
   Database,
   Download,
+  Folder,
   FolderSync,
   History,
   KeyRound,
@@ -60,6 +61,7 @@ export const SettingsView = ({
   onResetDemoData,
   onConnectDrive,
   onDisconnectDrive,
+  onOpenDriveFolderPicker,
   onUploadDriveNow,
   onFetchDriveBackups,
   onFetchDriveBackupText,
@@ -89,6 +91,7 @@ export const SettingsView = ({
   onResetDemoData: () => Promise<void>
   onConnectDrive: () => Promise<GoogleDriveLinkState>
   onDisconnectDrive: () => void
+  onOpenDriveFolderPicker: () => void
   onUploadDriveNow: () => Promise<{ fileName: string; folderName: string }>
   onFetchDriveBackups: () => Promise<DriveBackupEntry[]>
   onFetchDriveBackupText: (fileId: string) => Promise<string>
@@ -247,6 +250,9 @@ export const SettingsView = ({
     }
   }
 
+  const activeDriveFolderId = shop.driveFolderId ?? driveState.folderId
+  const activeDriveFolderName = shop.driveFolderName ?? driveState.folderName
+
   return (
     <div className="settings-layout">
       {/* 1. Account & Sign Out */}
@@ -397,6 +403,28 @@ export const SettingsView = ({
               </button>
             </div>
 
+            <div className="drive-folder-status-row">
+              <div className="drive-folder-meta">
+                <span className="setting-icon"><Folder size={18} /></span>
+                <div>
+                  <strong>مجلد المزامنة الحالي: {activeDriveFolderName || 'لم يتم اختيار مجلد بعد'}</strong>
+                  <small>
+                    {activeDriveFolderId
+                      ? `يتم الرفع والاسترجاع في هذا المجلد (معرف المحل: ${shop.id.slice(0, 8)}...)`
+                      : 'اختر مجلد المزامنة من حسابك في Google Drive لتبدأ المزامنة التلقائية.'}
+                  </small>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="button button-outline tiny-btn"
+                disabled={driveBusy}
+                onClick={onOpenDriveFolderPicker}
+              >
+                <Folder size={14} /> {activeDriveFolderId ? 'تغيير المجلد' : 'اختر مجلد المزامنة'}
+              </button>
+            </div>
+
             {(driveState.tokenExpired || driveWarning) && (
               <div className="inline-alert warning-alert" role="alert">
                 <AlertTriangle size={16} />
@@ -436,7 +464,7 @@ export const SettingsView = ({
         ) : (
           <div className="form-stack">
             <p className="confirm-modal-message">
-              اربط حساب قوقل بصلاحية <code>drive.file</code> فقط للنسخ التلقائي إلى مجلد <code>xdr_phase3b</code> أو <code>Daftar</code>.
+              اربط حساب قوقل بصلاحية <code>drive.file</code> فقط، ثم اختر بنفسك مجلد المزامنة من قائمة مجلدات Drive (أو أنشئ مجلداً بالاسم الذي يناسبك).
             </p>
             <div className="backup-actions">
               <button
